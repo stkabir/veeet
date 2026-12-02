@@ -39,6 +39,12 @@ pub fn preset_accent(preset: VisualPreset) -> Color32 {
         VisualPreset::Windmill => Color32::from_rgb(255, 140, 110),
         VisualPreset::XMarks => Color32::from_rgb(255, 214, 80),
         VisualPreset::Particles => Color32::from_rgb(255, 120, 200),
+        VisualPreset::Corona => Color32::from_rgb(255, 170, 60),
+        VisualPreset::Spikes => Color32::from_rgb(164, 235, 12),
+        VisualPreset::Sphere => Color32::from_rgb(110, 160, 255),
+        VisualPreset::Gravity => Color32::from_rgb(200, 120, 255),
+        VisualPreset::Plenoptic => Color32::from_rgb(120, 190, 255),
+        VisualPreset::Attractor => Color32::from_rgb(80, 230, 200),
     }
 }
 

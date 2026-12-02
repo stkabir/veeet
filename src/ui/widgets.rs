@@ -366,6 +366,40 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str, accent: Color32) -> Respo
     response
 }
 
+/// Fila de opciones tipo radio: cápsulas en línea, la seleccionada lleva el
+/// acento. `value` es el índice de la opción marcada.
+pub fn choice(ui: &mut Ui, label: &str, value: &mut u32, options: &[&str], accent: Color32) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).font(body(11.0)).color(INK_SOFT));
+    });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let gaps = options.len().saturating_sub(1) as f32;
+        let w = ((ui.available_width() - gaps * 6.0) / options.len().max(1) as f32).max(40.0);
+        for (i, opt) in options.iter().enumerate() {
+            let selected = *value as usize == i;
+            let (rect, mut resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+            if resp.clicked() {
+                *value = i as u32;
+                resp.mark_changed();
+            }
+            let (fill, edge, ink) = if selected {
+                (with_alpha(accent, 46), with_alpha(accent, 190), INK)
+            } else if resp.hovered() {
+                (hairline(EDGE_HOVER), hairline(EDGE_HOVER), INK_SOFT)
+            } else {
+                (WELL, hairline(EDGE_REST), INK_MUTED)
+            };
+            let painter = ui.painter();
+            painter.rect_filled(rect, 7.0, fill);
+            painter.rect_stroke(rect, 7.0, Stroke::new(1.0, edge), StrokeKind::Inside);
+            painter.text(rect.center(), Align2::CENTER_CENTER, *opt, body(10.5), ink);
+        }
+    });
+    description(ui, label);
+    ui.add_space(8.0);
+}
+
 /// Pestaña subrayada del cajón.
 pub fn tab(ui: &mut Ui, label: &str, selected: bool, accent: Color32) -> Response {
     let galley = ui
@@ -428,14 +462,42 @@ pub fn preset_word(preset: VisualPreset) -> &'static str {
         VisualPreset::Windmill => "Molino",
         VisualPreset::XMarks => "X Marca",
         VisualPreset::Particles => "Partículas",
+        VisualPreset::Corona => "Corona",
+        VisualPreset::Spikes => "Espigas",
+        VisualPreset::Sphere => "Esfera",
+        VisualPreset::Gravity => "Gravedad",
+        VisualPreset::Plenoptic => "Plenóptico",
+        VisualPreset::Attractor => "Atractor",
+    }
+}
+
+/// Tooltip por variante: los motores con variantes nombran cada una.
+pub fn preset_variant_label(preset: VisualPreset, variant: u32) -> &'static str {
+    match preset {
+        VisualPreset::Sphere => match variant {
+            1 => "Esfera · Pulso",
+            _ => "Esfera · Burbuja",
+        },
+        VisualPreset::Plenoptic => match variant {
+            1 => "Plenóptico · Líneas",
+            2 => "Plenóptico · Barras",
+            _ => "Plenóptico · Círculos",
+        },
+        _ => preset_word(preset),
     }
 }
 
 /// Casilla cuadrada de preset (40 × 40), solo icono. La seleccionada se
 /// tiñe del acento.
-pub fn preset_tile(ui: &mut Ui, preset: VisualPreset, selected: bool, accent: Color32) -> Response {
+pub fn preset_tile(
+    ui: &mut Ui,
+    preset: VisualPreset,
+    variant: u32,
+    selected: bool,
+    accent: Color32,
+) -> Response {
     tile(ui, selected, accent, |painter, icon, color| {
-        draw_preset_icon(painter, icon, preset, color);
+        draw_preset_icon(painter, icon, preset, variant, color);
     })
 }
 
@@ -596,17 +658,15 @@ pub fn ghost_button(ui: &mut Ui, text: &str) -> Response {
 }
 
 /// Separador vertical capilar entre grupos del dock.
-pub fn divider(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(1.0, 30.0), Sense::hover());
-    ui.painter().vline(
-        rect.center().x,
-        rect.y_range(),
-        Stroke::new(1.0, hairline(EDGE_REST)),
-    );
-}
-
 /// Iconos de preset dibujados con la misma lógica que el visualizador.
-pub fn draw_preset_icon(painter: &egui::Painter, rect: Rect, preset: VisualPreset, color: Color32) {
+/// `variant` distingue las variantes de un motor con modos (Esfera, Plenóptico).
+pub fn draw_preset_icon(
+    painter: &egui::Painter,
+    rect: Rect,
+    preset: VisualPreset,
+    variant: u32,
+    color: Color32,
+) {
     match preset {
         VisualPreset::WavyForm3 => {
             for layer in 0..2 {
@@ -733,16 +793,21 @@ pub fn draw_preset_icon(painter: &egui::Painter, rect: Rect, preset: VisualPrese
             }
         }
         VisualPreset::Particles => {
-            // Puntos que siguen una corriente curva.
+            // Rejilla de puntos que se hunde con el golpe (Dot Grid).
             let c = rect.center();
-            let r = rect.width().min(rect.height()) * 0.5;
-            for i in 0..18 {
-                let t = i as f32 / 17.0;
-                let lane = (i % 3) as f32 - 1.0;
-                let x = c.x - r * 0.9 + t * r * 1.8;
-                let y = c.y + (t * 5.0 + lane).sin() * r * 0.35 + lane * r * 0.3;
-                let alpha = 90 + (i * 9) as u8;
-                painter.circle_filled(pos2(x, y), 1.1 + 0.8 * t, with_alpha(color, alpha));
+            let cols = 6;
+            let rows = 5;
+            let cw = rect.width() / (cols - 1) as f32;
+            let ch = rect.height() / (rows - 1) as f32;
+            for j in 0..rows {
+                for i in 0..cols {
+                    let dx = (i as f32 + 0.5) / cols as f32 - 0.5;
+                    let dip = (dx * dx * 4.0).min(1.0) * ch * 0.9;
+                    let x = c.x + (i as f32 - (cols - 1) as f32 * 0.5) * cw;
+                    let y = c.y + (j as f32 - (rows - 1) as f32 * 0.5) * ch + dip;
+                    let big = dx.abs() < 0.26;
+                    painter.circle_filled(pos2(x, y), if big { 1.7 } else { 1.0 }, color);
+                }
             }
         }
         VisualPreset::Ambience => {
@@ -755,6 +820,151 @@ pub fn draw_preset_icon(painter: &egui::Painter, rect: Rect, preset: VisualPrese
                     r,
                     with_alpha(color, alpha),
                 );
+            }
+        }
+        VisualPreset::Corona => {
+            // Sol: núcleo lleno con rayos cortos alrededor.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.5;
+            painter.circle_filled(c, r * 0.28, with_alpha(color, 220));
+            for i in 0..12 {
+                let a = i as f32 * std::f32::consts::TAU / 12.0;
+                let d = vec2(a.cos(), a.sin());
+                let long = i % 2 == 0;
+                painter.line_segment(
+                    [
+                        c + d * (r * 0.42),
+                        c + d * (r * if long { 0.85 } else { 0.68 }),
+                    ],
+                    Stroke::new(if long { 1.5 } else { 1.0 }, with_alpha(color, 200)),
+                );
+            }
+        }
+        VisualPreset::Spikes => {
+            // Rayos desde el centro, estilo Spikes.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.5;
+            for i in 0..12 {
+                let a = i as f32 * std::f32::consts::TAU / 12.0;
+                let long = i % 2 == 0;
+                let d = vec2(a.cos(), a.sin());
+                painter.line_segment(
+                    [
+                        c + d * (r * 0.25),
+                        c + d * (r * if long { 0.9 } else { 0.6 }),
+                    ],
+                    Stroke::new(if long { 1.5 } else { 1.0 }, with_alpha(color, 210)),
+                );
+            }
+        }
+        VisualPreset::Sphere => {
+            // Esfera: círculo con dos meridianos elípticos; en «pulso», el
+            // núcleo lleno marca la montaña con meseta.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.45;
+            painter.circle_stroke(c, r, Stroke::new(1.4, color));
+            for squish in [0.35_f32, 0.75] {
+                let points: Vec<egui::Pos2> = (0..=24)
+                    .map(|i| {
+                        let a = i as f32 / 24.0 * std::f32::consts::TAU;
+                        pos2(c.x + a.cos() * r * squish, c.y + a.sin() * r)
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(
+                    points,
+                    Stroke::new(1.0, with_alpha(color, 140)),
+                ));
+            }
+            painter.line_segment(
+                [c + vec2(-r, 0.0), c + vec2(r, 0.0)],
+                Stroke::new(1.0, with_alpha(color, 140)),
+            );
+            if variant == 1 {
+                painter.circle_filled(c, r * 0.24, color);
+            }
+        }
+        VisualPreset::Gravity => {
+            // Esfera con púas: cada golpe nace un pico que jala al resto.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.4;
+            painter.circle_stroke(c, r, Stroke::new(1.4, with_alpha(color, 190)));
+            for (a, len, w) in [
+                (1.2_f32, 1.35_f32, 1.6_f32),
+                (2.6, 1.1, 1.2),
+                (4.5, 1.45, 1.6),
+            ] {
+                let d = vec2(a.cos(), a.sin());
+                painter.line_segment(
+                    [c + d * (r * 0.95), c + d * (r * len)],
+                    Stroke::new(w, color),
+                );
+                painter.circle_filled(c + d * (r * len), 1.6, color);
+            }
+        }
+        VisualPreset::Plenoptic => match variant {
+            // Líneas: dos ondas de pie espejadas.
+            1 => {
+                let c = rect.center();
+                for (xf, ph) in [(0.32_f32, 0.0_f32), (0.68, 2.0)] {
+                    let ox = rect.left() + rect.width() * xf;
+                    let points: Vec<egui::Pos2> = (0..=20)
+                        .map(|i| {
+                            let t = i as f32 / 20.0;
+                            let y = rect.top() + rect.height() * (0.5 + (t - 0.5) * 0.8);
+                            let wobble = (t * 7.0 + ph + c.x).sin() * 2.0;
+                            pos2(ox + wobble, y)
+                        })
+                        .collect();
+                    painter.add(egui::Shape::line(points, Stroke::new(1.3, color)));
+                }
+            }
+            // Barras: tres barras verticales, la central más alta.
+            2 => {
+                let c = rect.center();
+                for (xf, hf) in [(0.28_f32, 0.4_f32), (0.5, 0.7), (0.72, 0.4)] {
+                    let w = rect.width() * 0.1;
+                    let h = rect.height() * hf;
+                    let x = rect.left() + rect.width() * xf - w * 0.5;
+                    painter.rect_filled(
+                        Rect::from_min_size(pos2(x, c.y - h * 0.5), vec2(w, h)),
+                        2.0,
+                        color,
+                    );
+                }
+            }
+            // Círculos: dos círculos de onda ahumados, como el original.
+            _ => {
+                let c = rect.center();
+                for (xf, ph) in [(0.3_f32, 0.0_f32), (0.7, 3.0)] {
+                    let ox = rect.left() + rect.width() * xf;
+                    let r = rect.width().min(rect.height()) * 0.28;
+                    let points: Vec<egui::Pos2> = (0..=28)
+                        .map(|i| {
+                            let a = i as f32 / 28.0 * std::f32::consts::TAU;
+                            let wobble = (a * 3.0 + ph * 6.0 + c.x).sin() * 2.5;
+                            pos2(ox + a.cos() * (r + wobble), c.y + a.sin() * (r + wobble))
+                        })
+                        .collect();
+                    painter.add(egui::Shape::line(points, Stroke::new(1.3, color)));
+                }
+            }
+        },
+        VisualPreset::Attractor => {
+            // Las dos alas del atractor de Lorenz.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.42;
+            for sign in [-1.0_f32, 1.0] {
+                let points: Vec<egui::Pos2> = (0..=20)
+                    .map(|i| {
+                        let t = i as f32 / 20.0;
+                        let a = t * std::f32::consts::PI;
+                        pos2(
+                            c.x + sign * (1.0 - a.cos()) * r * 0.55 - sign * r * 0.1,
+                            c.y + r * 0.55 - a.sin() * r * 0.8 + t * r * 0.5,
+                        )
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(points, Stroke::new(1.3, color)));
             }
         }
         VisualPreset::Alchemy => {

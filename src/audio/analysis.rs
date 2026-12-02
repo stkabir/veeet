@@ -34,8 +34,11 @@ const AUTOSENS_CEILING: f32 = 0.95;
 const FLOOR_RATIO: f32 = 0.75;
 /// Constante de tiempo con la que se sigue esa media (segundos).
 const FLOOR_TIME: f32 = 2.0;
-/// Historia de flux para el umbral adaptativo del beat (~0.7 s a 60 fps).
-const FLUX_HISTORY: usize = 43;
+/// Historia de flux para el umbral adaptativo del beat (~2 s a 60 fps).
+const FLUX_HISTORY: usize = 120;
+/// Decaimiento del pico grave del detector A, en dB por frame a 60 fps
+/// (estilo `beatA` de WMP: picos que aguantan y bajan muy despacio).
+const BASS_PEAK_DECAY_DB: f32 = 0.12;
 
 #[derive(Clone, Copy, Debug)]
 pub struct AnalysisSettings {
@@ -78,6 +81,9 @@ pub struct AnalysisFrame {
     pub level: f32,
     pub beat: bool,
     pub beat_env: f32,
+    /// Fuerza del golpe detectado: 0 en silencio, 1 en el golpe más fuerte.
+    /// Escala los efectos de las escenas con la intensidad del golpe.
+    pub beat_strength: f32,
     pub silent: bool,
 }
 
@@ -93,6 +99,7 @@ impl Default for AnalysisFrame {
             level: 0.0,
             beat: false,
             beat_env: 0.0,
+            beat_strength: 0.0,
             silent: true,
         }
     }
@@ -122,6 +129,10 @@ pub struct Analyzer {
     /// Magnitud en dB de cada bin en el frame anterior (spectral flux).
     prev_bin_db: Vec<f32>,
     flux_history: VecDeque<f32>,
+    /// Picos con decaimiento lento de dos sub-bandas graves (detector A,
+    /// estilo `beatA` de WMP): bombo puro.
+    bass_peak_a: f32,
+    bass_peak_b: f32,
     history: VecDeque<f32>,
     wave_smooth: Vec<f32>,
     waveform: Vec<f32>,
@@ -133,6 +144,7 @@ pub struct Analyzer {
     silent_time: f32,
     last_beat: Instant,
     beat_env: f32,
+    last_dt: f32,
 }
 
 impl Analyzer {
@@ -190,6 +202,8 @@ impl Analyzer {
             floor_track: 0.0,
             prev_bin_db: vec![BAND_DB_FLOOR; BINS],
             flux_history: VecDeque::with_capacity(FLUX_HISTORY + 1),
+            bass_peak_a: -60.0,
+            bass_peak_b: -60.0,
             history: VecDeque::with_capacity(HISTORY),
             wave_smooth: vec![0.0; POINTS],
             waveform: vec![0.0; POINTS],
@@ -201,6 +215,7 @@ impl Analyzer {
             silent_time: 1.0,
             last_beat: Instant::now() - Duration::from_secs(1),
             beat_env: 0.0,
+            last_dt: 1.0 / 60.0,
         }
     }
 
@@ -296,6 +311,46 @@ impl Analyzer {
             *prev = db;
         }
         low / (low_hi - low_lo).max(1) as f32 + 0.6 * mid / (mid_hi - mid_lo).max(1) as f32
+    }
+
+    /// Detector A (estilo `beatA` de WMP): dos sub-bandas graves angostas
+    /// contra picos con decaimiento lento. Dispara cuando AMBAS bandas
+    /// alcanzan su pico a la vez: es el bombo puro, sin que lo dispare el
+    /// resto de la mezcla. Los picos bajan muy despacio, así que solo un
+    /// golpe más fuerte que lo anterior vuelve a dispararlo.
+    fn beat_a(&mut self, silent: bool) -> bool {
+        let bin = |hz: f32| {
+            ((hz * FFT_SIZE as f32 / self.sample_rate).round() as usize).clamp(1, BINS - 1)
+        };
+        let (a_lo, a_hi) = (bin(40.0), bin(70.0));
+        let (b_lo, b_hi) = (bin(70.0), bin(110.0));
+        let band_db = |mags: &[f32], lo: usize, hi: usize| -> f32 {
+            let n = (hi - lo).max(1) as f32;
+            let mean = mags[lo..hi].iter().sum::<f32>() / n;
+            20.0 * (mean + 1e-9).log10()
+        };
+        let a = band_db(&self.magnitudes, a_lo, a_hi);
+        let b = band_db(&self.magnitudes, b_lo, b_hi);
+        // Decaimiento lento de los picos, por frame a 60 fps.
+        let decay = BASS_PEAK_DECAY_DB * (self.dt_frames());
+        self.bass_peak_a = (self.bass_peak_a - decay).max(a).max(-75.0);
+        self.bass_peak_b = (self.bass_peak_b - decay).max(b).max(-75.0);
+        let hit = !silent
+            && a > -60.0
+            && b > -60.0
+            && a >= self.bass_peak_a - 0.01
+            && b >= self.bass_peak_b - 0.01;
+        if hit {
+            // Margen: el próximo bombo tiene que ser más fuerte que este.
+            self.bass_peak_a = a + 2.5;
+            self.bass_peak_b = b + 2.5;
+        }
+        hit
+    }
+
+    /// Cuadros de 60 fps que representa el `dt` actual.
+    fn dt_frames(&self) -> f32 {
+        (self.last_dt * 60.0).clamp(0.5, 6.0)
     }
 
     pub fn analyze(&mut self, dt: f32, settings: &AnalysisSettings) -> AnalysisFrame {
@@ -409,6 +464,11 @@ impl Analyzer {
         }
         self.flux_history.push_back(flux);
         let n = self.flux_history.len() as f32;
+        // Mediana en vez de media: el flux está sesgado hacia arriba (los
+        // golpes lo inflan) y la mediana no se deja arrastrar por ellos.
+        let mut sorted: Vec<f32> = self.flux_history.iter().copied().collect();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let median = sorted[sorted.len() / 2];
         let avg = self.flux_history.iter().sum::<f32>() / n;
         let var = self
             .flux_history
@@ -418,18 +478,38 @@ impl Analyzer {
             / n;
         let dev = var.sqrt();
         let sensitivity = settings.beat_sensitivity.clamp(0.0, 1.0);
-        let threshold = avg + dev * (1.9 - sensitivity * 1.1) + 0.15;
+        // Con la mediana como base, la desviación pesa un poco más y el piso
+        // sube, para conservar el carácter del umbral anterior.
+        let threshold = median + dev * (1.9 - sensitivity * 1.1) + 0.35;
         let now = Instant::now();
+        let since_last = now.duration_since(self.last_beat);
+        // Detector B: flux sobre el umbral. El refractario corto (110 ms) se
+        // aplica siempre; entre 110 y 250 ms solo pasan golpes que superan el
+        // umbral con claridad, así un doble golpe rápido no se pierde del todo.
+        let flux_beat = flux > threshold && flux > 0.6;
+        let strong = flux > threshold * 1.6 + 0.2;
+        let detector_a = self.beat_a(silent);
         let beat = !silent
-            && flux > threshold
-            && flux > 0.6
-            && now.duration_since(self.last_beat) > Duration::from_millis(130);
+            && (flux_beat || detector_a)
+            && (since_last > Duration::from_millis(250)
+                || (since_last > Duration::from_millis(110) && strong));
+        // Fuerza del golpe: cuánto superó el umbral, más el aporte del
+        // detector de bombo.
+        let over = ((flux - threshold).max(0.0) / (threshold.abs() + 0.5)).clamp(0.0, 1.0);
+        let strength = if beat {
+            ((over * 1.4).clamp(0.0, 1.0))
+                .max(if detector_a { 0.55 } else { 0.0 })
+                .max(0.3)
+        } else {
+            0.0
+        };
         if beat {
             self.last_beat = now;
-            self.beat_env = 1.0;
+            self.beat_env = strength.max(0.5);
         } else {
             self.beat_env *= (-dt * 5.5).exp();
         }
+        self.last_dt = dt;
 
         self.level += (self.rms_smooth * 4.0 - self.level) * (1.0 - (-dt * 10.0).exp());
 
@@ -443,6 +523,7 @@ impl Analyzer {
             level: self.level.clamp(0.0, 1.0),
             beat,
             beat_env: self.beat_env,
+            beat_strength: strength,
             silent: self.silent_time > 0.35,
         }
     }

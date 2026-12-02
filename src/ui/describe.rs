@@ -70,21 +70,90 @@ fn specific(engine: VisualPreset, label: &str) -> Option<&'static str> {
         (P::Windmill, "amplitud de la onda") => "Qué tanto ondulan las aspas con el audio.",
         (P::Windmill, "estela") => "Cuánto dura la nube antes de apagarse.",
         // X Marca
-        (P::XMarks, "giro") => "Velocidad de giro de la X; negativo al revés.",
-        (P::XMarks, "brazos") => "Líneas de la figura: 2 es una X, 3 un asterisco.",
-        (P::XMarks, "amplitud de la onda") => "Qué tanto ondulan los brazos con el audio.",
-        (P::XMarks, "flujo") => "Qué tan rápido se expande y corre el líquido.",
-        (P::XMarks, "ondulación") => "Cuánto se agita y enrosca el líquido.",
-        (P::XMarks, "pulso") => "Empujón del líquido en cada golpe; 0 lo apaga.",
+        (P::XMarks, "giro") => "Velocidad de giro de la X y del líquido; negativo al revés.",
+        (P::XMarks, "amplitud de la onda") => "Qué tanto ondulan los brazos de la X con el audio.",
+        (P::XMarks, "flujo") => "El empujón del líquido por cuadro; 0 congela el zoom.",
+        (P::XMarks, "sparkles") => "Densidad de las cruces dispersas en cada golpe; 0 las apaga.",
         (P::XMarks, "estela") => "Cuánto dura el rastro que deja la X.",
         // Partículas
-        (P::Particles, "cantidad") => "Número de partículas en pantalla.",
-        (P::Particles, "explosión en el golpe") => "Fuerza con la que estallan en cada beat.",
-        (P::Particles, "grosor") => "Grosor de cada partícula.",
-        (P::Particles, "vida") => "Segundos que dura cada partícula antes de renacer.",
-        (P::Particles, "velocidad") => "Qué tan rápido siguen la corriente.",
-        (P::Particles, "tamaño de remolinos") => "Tamaño de las corrientes; más es más chico.",
-        (P::Particles, "estela") => "Qué tan largo es el rastro de cada partícula.",
+        (P::Particles, "rejilla") => {
+            "Puntos de la malla en el lado corto; más puntos hasta el tope del motor."
+        }
+        (P::Particles, "tensión") => "Qué tan fuerte regresa cada punto a su reposo.",
+        (P::Particles, "onda de choque") => {
+            "Fuerza con la que el golpe recorre la malla; 0 la apaga."
+        }
+        (P::Particles, "grosor") => "Tamaño de cada punto.",
+        (P::Particles, "enlaces") => "Líneas tenues entre vecinos; solo con mallas chicas.",
+        (P::Particles, "estela") => "Qué tan largo es el rastro de la malla.",
+        // Corona
+        (P::Corona, "rayos") => "Cantidad de rayos alrededor del núcleo.",
+        (P::Corona, "giro") => "Velocidad de giro de la corona; negativo al revés.",
+        (P::Corona, "estiramiento") => "Qué tanto crecen los rayos con el espectro.",
+        (P::Corona, "impulso") => {
+            "Fogonazo del núcleo y empujón de la estela en cada golpe; 0 lo apaga."
+        }
+        (P::Corona, "estela") => "Cuánto dura el rastro que dejan los rayos.",
+        // Espigas
+        (P::Spikes, "rayos") => "Cantidad de rayos alrededor del centro.",
+        (P::Spikes, "estiramiento") => "Qué tanto crecen los rayos con el espectro.",
+        (P::Spikes, "giro") => "Giro base de los rayos; los graves los aceleran.",
+        (P::Spikes, "estela") => "Cuánto dura el rastro de los rayos.",
+        // Esfera
+        (P::Sphere, "zonas") => {
+            "Zonas en que se reparte la esfera: cada una representa una banda, barajadas al azar."
+        }
+        (P::Sphere, "densidad") => {
+            "Puntos que cubren la esfera: más densidad, red más fina. Con mucha densidad los enlaces se quitan solos para caber en el presupuesto."
+        }
+        (P::Sphere, "giro") => "Velocidad del giro de la esfera; negativo al revés.",
+        (P::Sphere, "hinchazón") => {
+            "Cuánto se levanta cada zona con la energía de su banda: súbela para montañas pronunciadas."
+        }
+        (P::Sphere, "ancho de punta") => {
+            "Ancho de la meseta de la montaña en el modo pulso; la falda siempre nace del tamaño del parche y cada nivel se hace más pequeño hacia arriba."
+        }
+        (P::Sphere, "grosor") => "Tamaño de cada punto de la esfera.",
+        (P::Sphere, "estela") => "Cuánto dura el rastro de la esfera.",
+        // Gravedad
+        (P::Gravity, "densidad") => {
+            "Puntos que cubren la esfera: más densidad, red más fina. Con mucha densidad los enlaces se quitan solos para caber en el presupuesto."
+        }
+        (P::Gravity, "giro") => "Velocidad del giro de la esfera; negativo al revés.",
+        (P::Gravity, "radio") => {
+            "Qué tan grande es la esfera en pantalla (fracción del lado menor de la ventana)."
+        }
+        (P::Gravity, "tirón") => {
+            "Cuánto estira la superficie cada pico al nacer: súbela para jalones pronunciados."
+        }
+        (P::Gravity, "picos") => {
+            "Cuántos picos viven a la vez: cada golpe nace uno, se apilan y el más viejo se apaga."
+        }
+        (P::Gravity, "jalón") => {
+            "Cuánto se desliza la superficie hacia cada pico: el jalón que arruga la red y la hace rebotar como jalea."
+        }
+        (P::Gravity, "ancho de punta") => {
+            "Qué tan aguda es cada pico: fina como espina o ancha como montaña."
+        }
+        (P::Gravity, "textura") => {
+            "red es la retícula de enlaces y puntos; líquida rellena la superficie como una membrana lisa y brillante, con la luz corriendo sobre los jalones."
+        }
+        (P::Gravity, "grosor") => "Tamaño de cada punto de la esfera.",
+        (P::Gravity, "estela") => "Cuánto dura el rastro de la esfera.",
+        // Plenóptico
+        (P::Plenoptic, "ciclo de color") => "Velocidad del ciclo azul↔amarillo y verde↔naranja.",
+        (P::Plenoptic, "estela") => "El humo: cuánto tarda en apagarse el rastro.",
+        // Atractor
+        (P::Attractor, "sistema") => {
+            "La dinámica: Lorenz (mariposa), Rössler (cascada), Aizawa (toro) o Thomas (giro lento)."
+        }
+        (P::Attractor, "trayectorias") => {
+            "Cuántas colas se tejen en el atractor; cada una lleva su tono."
+        }
+        (P::Attractor, "velocidad") => "Qué tan rápido se dibuja el atractor.",
+        (P::Attractor, "caos") => "El rho de Lorenz: más es más revuelto; los graves lo estiran.",
+        (P::Attractor, "tamaño") => "Tamaño del atractor en pantalla.",
+        (P::Attractor, "estela") => "Cuánto dura el rastro de la línea.",
         _ => return None,
     })
 }

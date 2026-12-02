@@ -1,5 +1,6 @@
-//! Interfaz del visualizador: un dock flotante abajo, estilo transport de
-//! DAW, con un cajón de ajustes por pestañas que sube desde él.
+//! Interfaz del visualizador: un riel vertical pegado al borde derecho, con
+//! la barra de escena arriba, los ajustes rápidos debajo y un cajón de
+//! ajustes por pestañas que le crece hasta el fondo; nada tapa el centro.
 //!
 //! La UI solo muta la configuración y devuelve [`MenuAction`]s; los efectos
 //! sobre la ventana (guardar, cerrar, cambiar de modo) los ejecuta `app.rs`.
@@ -116,6 +117,12 @@ pub enum MenuAction {
     TopmostChanged,
     /// Activar el preset con este id.
     SelectPreset(String),
+    /// Activar un preset de fábrica y fijar una de sus variantes: Esfera
+    /// (burbuja/pulso) o Plenóptico (círculos/líneas/barras).
+    SelectPresetVariant {
+        engine: VisualPreset,
+        variant: u32,
+    },
     /// Crear un preset propio con los valores de fábrica de un motor.
     NewPreset(VisualPreset),
     DuplicatePreset(String),

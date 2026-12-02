@@ -47,7 +47,10 @@ pub enum VisualPreset {
         alias = "radial",
         alias = "ocean_mist",
         alias = "battery",
-        alias = "musical_colors"
+        alias = "musical_colors",
+        alias = "infinity",
+        alias = "infinito",
+        alias = "spiral"
     )]
     WavyForm3,
     /// La onda de Vizz envuelta en un círculo centrado.
@@ -73,6 +76,22 @@ pub enum VisualPreset {
     XMarks,
     /// Partículas que siguen un campo de flujo y estallan en el beat.
     Particles,
+    /// Rayos desde el centro que laten con las bandas del espectro; en cada
+    /// golpe un fogonazo empuja la estela hacia afuera.
+    Corona,
+    /// Rayos desde el centro que giran con los graves (estilo Spikes/Bass
+    /// Spin de WMP).
+    Spikes,
+    /// Esfera lat/long que se deforma con el espectro.
+    Sphere,
+    /// Esfera de picos: en cada golpe nace un pico al azar que estira y jala
+    /// al resto de la superficie, como una jalea halada.
+    Gravity,
+    /// Recreación del Plenoptic de WMP: círculos/líneas de onda con humo
+    /// (mecánica medida del port MIT wmp-legacy-visualizers).
+    Plenoptic,
+    /// Atractor de Lorenz dibujándose en vivo con estela.
+    Attractor,
 }
 
 impl VisualPreset {
@@ -88,6 +107,12 @@ impl VisualPreset {
             Self::Windmill => "windmill",
             Self::XMarks => "xmarks",
             Self::Particles => "particles",
+            Self::Corona => "corona",
+            Self::Spikes => "spikes",
+            Self::Sphere => "sphere",
+            Self::Gravity => "gravity",
+            Self::Plenoptic => "plenoptic",
+            Self::Attractor => "attractor",
         }
     }
 
@@ -103,11 +128,17 @@ impl VisualPreset {
             "windmill" | "molino" => Self::Windmill,
             "xmarks" | "x" | "xmarca" | "x_marks" => Self::XMarks,
             "particles" | "particulas" | "partículas" => Self::Particles,
+            "corona" | "sol" | "sun" => Self::Corona,
+            "spikes" | "espinas" => Self::Spikes,
+            "sphere" | "esfera" => Self::Sphere,
+            "gravity" | "gravedad" => Self::Gravity,
+            "plenoptic" | "plenoptico" => Self::Plenoptic,
+            "attractor" | "atractor" | "lorenz" => Self::Attractor,
             _ => return None,
         })
     }
 
-    pub fn all() -> [Self; 9] {
+    pub fn all() -> [Self; 15] {
         [
             Self::WavyForm3,
             Self::WaveRing,
@@ -118,6 +149,12 @@ impl VisualPreset {
             Self::Windmill,
             Self::XMarks,
             Self::Particles,
+            Self::Corona,
+            Self::Spikes,
+            Self::Sphere,
+            Self::Gravity,
+            Self::Plenoptic,
+            Self::Attractor,
         ]
     }
 }
@@ -272,20 +309,58 @@ pub mod range {
     pub const WINDMILL_AMPLITUDE: F = 0.0..=0.3;
 
     // X Marca
-    pub const XMARKS_SPIN: F = -2.0..=2.0;
-    pub const XMARKS_SPEED: F = 0.0..=4.0;
-    pub const XMARKS_CURVE: F = 0.0..=3.0;
-    pub const XMARKS_AMPLITUDE: F = 0.0..=0.4;
-    pub const XMARKS_ARMS: U = 2..=6;
-    pub const XMARKS_ROAD: F = 0.0..=2.0;
+    pub const XMARKS_SPIN: F = -3.0..=3.0;
+    pub const XMARKS_ZOOM: F = 0.0..=0.05;
+    pub const XMARKS_AMPLITUDE: F = 0.0..=0.5;
+    pub const XMARKS_SPARKLES: F = 0.0..=2.0;
 
-    // Partículas
-    pub const PARTICLES_COUNT: U = 200..=6000;
-    pub const PARTICLES_SPEED: F = 0.0..=4.0;
-    pub const PARTICLES_BURST: F = 0.0..=4.0;
-    pub const PARTICLES_SCALE: F = 0.2..=6.0;
+    // Partículas (malla)
+    pub const PARTICLES_GRID: U = 24..=128;
+    pub const PARTICLES_TENSION: F = 0.0..=1.0;
+    pub const PARTICLES_SHOCK: F = 0.0..=3.0;
     pub const PARTICLES_SIZE: F = 0.3..=4.0;
-    pub const PARTICLES_LIFE: F = 0.5..=10.0;
+    pub const PARTICLES_LINKS: F = 0.0..=1.0;
+
+    // Corona
+    pub const CORONA_RAYS: U = 8..=128;
+    pub const CORONA_SPEED: F = -2.0..=2.0;
+    pub const CORONA_AMPLITUDE: F = 0.0..=0.5;
+    pub const CORONA_FLARE: F = 0.0..=3.0;
+
+    // Espigas
+    pub const SPIKE_RAYS: U = 8..=128;
+    pub const SPIKE_SPEED: F = -2.0..=2.0;
+    pub const SPIKE_AMPLITUDE: F = 0.0..=0.6;
+
+    // Esfera
+    pub const SPHERE_MODE: U = 0..=1;
+    pub const SPHERE_RINGS: U = 6..=20;
+    pub const SPHERE_SPEED: F = -2.0..=2.0;
+    pub const SPHERE_BULGE: F = 0.0..=2.0;
+    pub const SPHERE_DENSITY: F = 0.3..=2.5;
+    /// Ancho de la meseta del bulto en el modo pulso (radios de zona).
+    pub const SPHERE_TIP: F = 0.1..=1.2;
+
+    // Gravedad
+    /// Picos vivos a la vez: cada golpe nace uno y se apilan.
+    pub const PULL_PEAKS: U = 1..=6;
+    /// Cuánto se desliza la superficie hacia el pico (el jalón tangencial).
+    pub const PULL_SLIDE: F = 0.0..=1.5;
+    /// Radio de la esfera como fracción del lado menor de la ventana.
+    pub const PULL_RADIUS: F = 0.15..=0.6;
+    /// Textura de la esfera de Gravedad: 0 red de enlaces, 1 líquida.
+    pub const PULL_TEXTURE: U = 0..=1;
+
+    // Plenóptico
+    pub const PLEN_MODE: U = 0..=2;
+    pub const PLEN_CYCLE: F = 0.0..=4.0;
+
+    // Atractor
+    pub const ATTRACTOR_SPEED: F = 0.0..=4.0;
+    pub const ATTRACTOR_RHO: F = 20.0..=60.0;
+    pub const ATTRACTOR_SCALE: F = 0.3..=3.0;
+    pub const ATTRACTOR_SYSTEM: U = 0..=3;
+    pub const ATTRACTOR_TRAILS: U = 1..=3;
 }
 
 /// De dónde salen los colores de un preset.
@@ -391,10 +466,11 @@ pub struct VisualCfg {
     /// Turbulencia: cuánto se retuerce el gas.
     pub ambience_warp: f32,
 
-    /// Persistencia de la estela de Scope, Niagara, Windmill, X Marca y
-    /// Partículas.
+    /// Persistencia de la estela de Scope, Niagara, Windmill, X Marca,
+    /// Partículas y Corona.
     pub fx_trail: f32,
-    /// Bloom de Anillo, Scope, Niagara, Windmill, X Marca y Partículas.
+    /// Bloom de Anillo, Scope, Niagara, Windmill, X Marca, Partículas y
+    /// Corona.
     pub fx_glow: f32,
 
     /// Alto de la onda de Scope (fracción del alto).
@@ -436,31 +512,84 @@ pub struct VisualCfg {
     /// Amplitud de la onda en los bordes.
     pub windmill_amplitude: f32,
 
-    /// Giro de la X (vueltas por segundo × 0.1; negativo gira al revés).
+    /// Giro de la X (escala el 0.01 rad/cuadro del original; negativo, al revés).
     pub xmarks_spin: f32,
-    /// Flujo del líquido: qué tan rápido se expande y corre la estela.
-    pub xmarks_speed: f32,
-    /// Ondulación y remolino del líquido.
-    pub xmarks_curve: f32,
-    /// Amplitud de la onda en los brazos de la X (fracción del lado menor).
+    /// Amplitud de la onda de los brazos (fracción del alto; el original usa ¼).
     pub xmarks_amplitude: f32,
-    /// Líneas que forman la figura: 2 = X, 3 = asterisco, 4 = estrella…
-    pub xmarks_arms: u32,
-    /// Pulso: empujón del líquido en cada golpe (0 lo apaga).
-    pub xmarks_road: f32,
+    /// Zoom del líquido por cuadro: el empujón del warp del original
+    /// (w*0.01 px en la mitad de la diagonal).
+    pub xmarks_zoom: f32,
+    /// Densidad de sparkles en cada golpe (0 los apaga; 1 = el original).
+    pub xmarks_sparkles: f32,
 
-    /// Cantidad de partículas.
-    pub particles_count: u32,
-    /// Velocidad del flujo.
-    pub particles_speed: f32,
-    /// Fuerza de la explosión en cada golpe.
-    pub particles_burst: f32,
-    /// Escala del campo de flujo: mayor = remolinos más chicos.
-    pub particles_scale: f32,
-    /// Grosor de cada partícula.
+    /// Grosor de las aristas de la malla.
     pub particles_size: f32,
-    /// Vida media de cada partícula en segundos.
-    pub particles_life: f32,
+    /// Puntos de la malla en el lado corto de la pantalla.
+    pub particles_grid: u32,
+    /// Tensión: qué tan fuerte regresa cada nodo a su reposo.
+    pub particles_tension: f32,
+    /// Fuerza de la onda de choque que recorre la malla en cada golpe.
+    pub particles_shock: f32,
+    /// Líneas entre nodos vecinos (0 = solo puntos).
+    pub particles_links: f32,
+
+    /// Rayos de la corona.
+    pub corona_rays: u32,
+    /// Giro de la corona (negativo gira al revés).
+    pub corona_speed: f32,
+    /// Qué tanto se estiran los rayos con el espectro.
+    pub corona_amplitude: f32,
+    /// Fogonazo: empujón de luz y estela en cada golpe (0 lo apaga).
+    pub corona_flare: f32,
+
+    /// Rayos de las espigas.
+    pub spike_rays: u32,
+    /// Giro de las espigas (negativo gira al revés); los graves las aceleran.
+    pub spike_speed: f32,
+    /// Qué tanto se estiran con el espectro.
+    pub spike_amplitude: f32,
+
+    /// Zonas (celdas Voronoi) de la esfera; cada una representa una banda
+    /// y sus vecinos se mezclan con peso suave.
+    pub sphere_rings: u32,
+    /// Forma del bulto: 0 burbuja (parejo), 1 pulso (meseta en el núcleo).
+    pub sphere_mode: u32,
+    /// Velocidad del giro de la esfera (negativo, al revés).
+    pub sphere_speed: f32,
+    /// Cuánto se hincha con los graves.
+    pub sphere_bulge: f32,
+    /// Densidad de puntos de la esfera (multiplicador sobre la malla base).
+    pub sphere_density: f32,
+    /// Ancho de la meseta del bulto en el modo pulso (radios de zona).
+    pub sphere_tip: f32,
+    /// Contador del botón "barajear": cada cambio rearma zonas y bandas.
+    pub sphere_shuffle: u32,
+
+    /// Picos vivos a la vez en Gravedad: cada golpe nace uno y se apilan.
+    pub pull_peaks: u32,
+    /// Cuánto se desliza la superficie hacia el pico (el jalón tangencial).
+    pub pull_slide: f32,
+    /// Radio de la esfera de Gravedad como fracción del lado menor.
+    pub pull_radius: f32,
+    /// Textura de la esfera de Gravedad: 0 red de enlaces, 1 membrana líquida.
+    pub pull_texture: u32,
+
+    /// Modo del Plenóptico: 0 círculos, 1 líneas, 2 barras.
+    pub plen_mode: u32,
+    /// Velocidad del ciclo de color del humo.
+    pub plen_cycle: f32,
+
+    /// Velocidad del atractor (pasos por frame).
+    pub attractor_speed: f32,
+    /// Caos: el parámetro crítico de cada sistema (rho de Lorenz, c de
+    /// Rössler, d de Aizawa, b de Thomas).
+    pub attractor_rho: f32,
+    /// Tamaño del atractor en pantalla.
+    pub attractor_scale: f32,
+    /// Sistema integrado: 0 Lorenz, 1 Rössler, 2 Aizawa, 3 Thomas.
+    pub attractor_system: u32,
+    /// Trayectorias que se tejen en el atractor.
+    pub attractor_trails: u32,
 
     // --- Reactividad ---
     /// Multiplicador de ganancia aplicado a la onda.
@@ -581,18 +710,40 @@ impl Default for VisualCfg {
             windmill_edge_lines: 2,
             windmill_blur: 2.2,
             windmill_amplitude: 0.05,
-            xmarks_spin: 0.25,
-            xmarks_speed: 1.0,
-            xmarks_curve: 1.0,
-            xmarks_amplitude: 0.08,
-            xmarks_arms: 2,
-            xmarks_road: 1.0,
-            particles_count: 2500,
-            particles_speed: 1.0,
-            particles_burst: 1.0,
-            particles_scale: 1.5,
+            xmarks_spin: 1.0,
+            xmarks_amplitude: 0.25,
+            xmarks_zoom: 0.01,
+            xmarks_sparkles: 1.0,
             particles_size: 1.0,
-            particles_life: 4.0,
+            particles_grid: 80,
+            particles_tension: 0.5,
+            particles_shock: 1.0,
+            particles_links: 0.0,
+            corona_rays: 48,
+            corona_speed: 0.1,
+            corona_amplitude: 0.2,
+            corona_flare: 1.0,
+            spike_rays: 64,
+            spike_speed: 0.3,
+            spike_amplitude: 0.3,
+            sphere_rings: 12,
+            sphere_mode: 0,
+            sphere_speed: 0.3,
+            sphere_bulge: 0.5,
+            sphere_density: 1.2,
+            sphere_tip: 0.4,
+            sphere_shuffle: 0,
+            pull_peaks: 3,
+            pull_slide: 0.6,
+            pull_radius: 0.3,
+            pull_texture: 0,
+            plen_mode: 0,
+            plen_cycle: 1.0,
+            attractor_speed: 1.0,
+            attractor_rho: 28.0,
+            attractor_scale: 1.0,
+            attractor_system: 0,
+            attractor_trails: 1,
             gain: 1.0,
             spectrum_smoothing: 0.8,
             beat_sensitivity: 0.5,
@@ -806,21 +957,81 @@ impl VisualPreset {
                 "fx_trail",
                 "line_width",
                 "xmarks_spin",
-                "xmarks_speed",
-                "xmarks_curve",
                 "xmarks_amplitude",
-                "xmarks_arms",
-                "xmarks_road",
+                "xmarks_zoom",
+                "xmarks_sparkles",
             ],
             Self::Particles => &[
                 "fx_glow",
                 "fx_trail",
-                "particles_count",
-                "particles_speed",
-                "particles_burst",
-                "particles_scale",
+                "particles_grid",
+                "particles_tension",
+                "particles_shock",
                 "particles_size",
-                "particles_life",
+                "particles_links",
+            ],
+            Self::Corona => &[
+                "sensitivity",
+                "fx_glow",
+                "fx_trail",
+                "line_width",
+                "corona_rays",
+                "corona_speed",
+                "corona_amplitude",
+                "corona_flare",
+            ],
+            Self::Spikes => &[
+                "sensitivity",
+                "fx_glow",
+                "fx_trail",
+                "line_width",
+                "spike_rays",
+                "spike_speed",
+                "spike_amplitude",
+            ],
+            Self::Sphere => &[
+                "sensitivity",
+                "fx_glow",
+                "fx_trail",
+                "sphere_mode",
+                "sphere_rings",
+                "sphere_speed",
+                "sphere_bulge",
+                "sphere_density",
+                "sphere_tip",
+                "sphere_shuffle",
+                "particles_size",
+            ],
+            Self::Gravity => &[
+                "sensitivity",
+                "fx_glow",
+                "fx_trail",
+                "sphere_density",
+                "sphere_speed",
+                "sphere_bulge",
+                "sphere_tip",
+                "particles_size",
+                "pull_peaks",
+                "pull_slide",
+                "pull_radius",
+                "pull_texture",
+            ],
+            Self::Plenoptic => &[
+                "sensitivity",
+                "fx_glow",
+                "fx_trail",
+                "line_width",
+                "plen_mode",
+                "plen_cycle",
+            ],
+            Self::Attractor => &[
+                "fx_glow",
+                "fx_trail",
+                "attractor_system",
+                "attractor_trails",
+                "attractor_speed",
+                "attractor_rho",
+                "attractor_scale",
             ],
         }
     }
@@ -846,6 +1057,12 @@ impl VisualCfg {
             VisualPreset::Windmill => ([71, 71, 25], [156, 161, 97], [243, 246, 222]),
             VisualPreset::XMarks => ([255, 60, 120], [255, 210, 60], [60, 200, 255]),
             VisualPreset::Particles => ([60, 120, 255], [180, 80, 255], [255, 140, 200]),
+            VisualPreset::Corona => ([255, 120, 30], [255, 200, 60], [255, 245, 200]),
+            VisualPreset::Spikes => ([20, 60, 5], [164, 235, 12], [240, 255, 200]),
+            VisualPreset::Sphere => ([5, 25, 60], [40, 120, 255], [180, 240, 255]),
+            VisualPreset::Gravity => ([8, 4, 28], [120, 80, 255], [255, 120, 220]),
+            VisualPreset::Plenoptic => ([10, 20, 60], [30, 120, 255], [255, 220, 90]),
+            VisualPreset::Attractor => ([0, 30, 30], [20, 200, 140], [255, 240, 180]),
         };
         Self {
             preset: engine,
@@ -987,25 +1204,81 @@ impl VisualCfg {
         );
         clampf(&mut self.windmill_join, r::WINDMILL_JOIN, d.windmill_join);
         clampf(&mut self.xmarks_spin, r::XMARKS_SPIN, d.xmarks_spin);
-        clampf(&mut self.xmarks_speed, r::XMARKS_SPEED, d.xmarks_speed);
-        clampf(&mut self.xmarks_curve, r::XMARKS_CURVE, d.xmarks_curve);
+        clampf(&mut self.xmarks_zoom, r::XMARKS_ZOOM, d.xmarks_zoom);
         clampf(
             &mut self.xmarks_amplitude,
             r::XMARKS_AMPLITUDE,
             d.xmarks_amplitude,
         );
-        clampu(&mut self.particles_count, r::PARTICLES_COUNT);
-        clampu(&mut self.xmarks_arms, r::XMARKS_ARMS);
-        clampf(&mut self.xmarks_road, r::XMARKS_ROAD, d.xmarks_road);
+        clampf(
+            &mut self.xmarks_sparkles,
+            r::XMARKS_SPARKLES,
+            d.xmarks_sparkles,
+        );
+        clampu(&mut self.particles_grid, r::PARTICLES_GRID);
+        clampf(
+            &mut self.particles_tension,
+            r::PARTICLES_TENSION,
+            d.particles_tension,
+        );
+        clampf(
+            &mut self.particles_shock,
+            r::PARTICLES_SHOCK,
+            d.particles_shock,
+        );
+        clampf(
+            &mut self.particles_links,
+            r::PARTICLES_LINKS,
+            d.particles_links,
+        );
+        clampu(&mut self.corona_rays, r::CORONA_RAYS);
+        clampf(&mut self.corona_speed, r::CORONA_SPEED, d.corona_speed);
+        clampf(
+            &mut self.corona_amplitude,
+            r::CORONA_AMPLITUDE,
+            d.corona_amplitude,
+        );
+        clampf(&mut self.corona_flare, r::CORONA_FLARE, d.corona_flare);
+        clampu(&mut self.spike_rays, r::SPIKE_RAYS);
+        clampf(&mut self.spike_speed, r::SPIKE_SPEED, d.spike_speed);
+        clampf(
+            &mut self.spike_amplitude,
+            r::SPIKE_AMPLITUDE,
+            d.spike_amplitude,
+        );
+        clampu(&mut self.sphere_rings, r::SPHERE_RINGS);
+        clampu(&mut self.sphere_mode, r::SPHERE_MODE);
+        clampf(&mut self.sphere_speed, r::SPHERE_SPEED, d.sphere_speed);
+        clampf(&mut self.sphere_bulge, r::SPHERE_BULGE, d.sphere_bulge);
+        clampf(
+            &mut self.sphere_density,
+            r::SPHERE_DENSITY,
+            d.sphere_density,
+        );
+        clampf(&mut self.sphere_tip, r::SPHERE_TIP, d.sphere_tip);
+        clampu(&mut self.pull_peaks, r::PULL_PEAKS);
+        clampf(&mut self.pull_slide, r::PULL_SLIDE, d.pull_slide);
+        clampf(&mut self.pull_radius, r::PULL_RADIUS, d.pull_radius);
+        clampu(&mut self.pull_texture, r::PULL_TEXTURE);
+        clampu(&mut self.plen_mode, r::PLEN_MODE);
+        clampf(&mut self.plen_cycle, r::PLEN_CYCLE, d.plen_cycle);
+        clampf(
+            &mut self.attractor_speed,
+            r::ATTRACTOR_SPEED,
+            d.attractor_speed,
+        );
+        clampf(&mut self.attractor_rho, r::ATTRACTOR_RHO, d.attractor_rho);
+        clampf(
+            &mut self.attractor_scale,
+            r::ATTRACTOR_SCALE,
+            d.attractor_scale,
+        );
+        clampu(&mut self.attractor_system, r::ATTRACTOR_SYSTEM);
+        clampu(&mut self.attractor_trails, r::ATTRACTOR_TRAILS);
         clampf(
             &mut self.particles_size,
             r::PARTICLES_SIZE,
             d.particles_size,
-        );
-        clampf(
-            &mut self.particles_life,
-            r::PARTICLES_LIFE,
-            d.particles_life,
         );
         clampf(
             &mut self.ambience_density,
@@ -1013,21 +1286,6 @@ impl VisualCfg {
             d.ambience_density,
         );
         clampf(&mut self.ambience_warp, r::AMBIENCE_WARP, d.ambience_warp);
-        clampf(
-            &mut self.particles_speed,
-            r::PARTICLES_SPEED,
-            d.particles_speed,
-        );
-        clampf(
-            &mut self.particles_burst,
-            r::PARTICLES_BURST,
-            d.particles_burst,
-        );
-        clampf(
-            &mut self.particles_scale,
-            r::PARTICLES_SCALE,
-            d.particles_scale,
-        );
         clampf(&mut self.gain, r::GAIN, d.gain);
         clampf(&mut self.spectrum_smoothing, r::UNIT, d.spectrum_smoothing);
         clampf(&mut self.beat_sensitivity, r::UNIT, d.beat_sensitivity);

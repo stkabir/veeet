@@ -691,7 +691,13 @@ impl WaveRenderer {
             | VisualPreset::Niagara
             | VisualPreset::Windmill
             | VisualPreset::XMarks
-            | VisualPreset::Particles => {
+            | VisualPreset::Particles
+            | VisualPreset::Corona
+            | VisualPreset::Spikes
+            | VisualPreset::Sphere
+            | VisualPreset::Gravity
+            | VisualPreset::Plenoptic
+            | VisualPreset::Attractor => {
                 let frame = fx::Frame {
                     analysis,
                     cfg,
@@ -712,7 +718,13 @@ impl WaveRenderer {
             | VisualPreset::Niagara
             | VisualPreset::Windmill
             | VisualPreset::XMarks
-            | VisualPreset::Particles => AmbienceMode::Off,
+            | VisualPreset::Particles
+            | VisualPreset::Corona
+            | VisualPreset::Spikes
+            | VisualPreset::Sphere
+            | VisualPreset::Gravity
+            | VisualPreset::Plenoptic
+            | VisualPreset::Attractor => AmbienceMode::Off,
         };
         self.feedback_active = matches!(
             cfg.preset,
@@ -723,6 +735,12 @@ impl WaveRenderer {
                 | VisualPreset::Windmill
                 | VisualPreset::XMarks
                 | VisualPreset::Particles
+                | VisualPreset::Corona
+                | VisualPreset::Spikes
+                | VisualPreset::Sphere
+                | VisualPreset::Gravity
+                | VisualPreset::Plenoptic
+                | VisualPreset::Attractor
         );
         if self.last_preset != Some(cfg.preset) {
             self.feedback_clear = true;
@@ -740,7 +758,13 @@ impl WaveRenderer {
             VisualPreset::WaveRing
             | VisualPreset::Scope
             | VisualPreset::XMarks
-            | VisualPreset::Particles => cfg.fx_glow,
+            | VisualPreset::Particles
+            | VisualPreset::Corona
+            | VisualPreset::Spikes
+            | VisualPreset::Sphere
+            | VisualPreset::Gravity
+            | VisualPreset::Plenoptic
+            | VisualPreset::Attractor => cfg.fx_glow,
             // Los originales de WMP no tienen bloom: apenas un toque.
             VisualPreset::Niagara | VisualPreset::Windmill => cfg.fx_glow * 0.25,
         }

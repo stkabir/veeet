@@ -124,6 +124,12 @@ pub fn builtin_name(engine: VisualPreset) -> &'static str {
         VisualPreset::Windmill => "Molino",
         VisualPreset::XMarks => "X Marca",
         VisualPreset::Particles => "Partículas",
+        VisualPreset::Corona => "Corona",
+        VisualPreset::Spikes => "Espigas",
+        VisualPreset::Sphere => "Esfera",
+        VisualPreset::Gravity => "Gravedad",
+        VisualPreset::Plenoptic => "Plenóptico",
+        VisualPreset::Attractor => "Atractor",
     }
 }
 

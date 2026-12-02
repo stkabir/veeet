@@ -13,9 +13,9 @@ use super::theme::{
     hairline, mono, preset_accent, with_alpha,
 };
 use super::widgets::{
-    Glyph, accent_button, divider, draw_preset_icon, ghost_button, group_label, icon_button,
-    paint_glyph, preset_tile, preset_word, quick_slider, set_describe_engine, shuffle_tile, slider,
-    slider_fmt, slider_u32, tab, toggle,
+    Glyph, accent_button, choice, draw_preset_icon, ghost_button, group_label, icon_button,
+    paint_glyph, preset_tile, preset_variant_label, preset_word, quick_slider, set_describe_engine,
+    shuffle_tile, slider, slider_fmt, slider_u32, tab, toggle,
 };
 use super::{MenuAction, MenuTab, TabGroup};
 use crate::audio::AudioApp;
@@ -25,12 +25,15 @@ use crate::config::{
 use crate::preset::{Entry, Origin, PresetStore, builtin_id};
 use crate::update::{CURRENT_VERSION, UpdateState};
 
-const DOCK_HEIGHT: f32 = 64.0;
-const DOCK_MAX_WIDTH: f32 = 760.0;
+/// Riel vertical derecho: ancho del panel; nada toca el centro de la pantalla.
+const RAIL_WIDTH: f32 = 368.0;
 const MARGIN: f32 = 16.0;
-const DRAWER_GAP: f32 = 8.0;
+/// Sección siempre visible del riel: barra de escena y ajustes rápidos.
+const RAIL_TOP_H: f32 = 282.0;
+/// Alturas del cajón de pestañas dentro del riel.
 const DRAWER_MAX_HEIGHT: f32 = 380.0;
 /// Ancho mínimo del contenido del cajón para usar dos columnas.
+/// El riel es más angosto, así que los ajustes siempre van en una columna.
 const TWO_COLUMN_MIN: f32 = 520.0;
 
 /// Lo que el dock muestra del estado de la app, sin acceso a ella.
@@ -47,22 +50,26 @@ pub struct Status<'a> {
     pub update: &'a UpdateState,
 }
 
-fn dock_rect(content: Rect) -> Rect {
-    let width = (content.width() - 2.0 * MARGIN).clamp(240.0, DOCK_MAX_WIDTH);
-    Rect::from_min_size(
-        pos2(
-            content.center().x - width * 0.5,
-            content.bottom() - MARGIN - DOCK_HEIGHT,
-        ),
-        vec2(width, DOCK_HEIGHT),
+/// Riel vertical pegado al borde derecho, centrado en alto. Cierra a solo
+/// la barra de escena y los ajustes rápidos; abierto, le crece el cajón
+/// debajo hasta llenar el alto disponible.
+fn rail_rect(content: Rect, t: f32) -> Rect {
+    let width = RAIL_WIDTH.min(content.width() - 2.0 * MARGIN).max(260.0);
+    let avail = (content.height() - 2.0 * MARGIN).max(160.0);
+    let closed = RAIL_TOP_H.min(avail);
+    let full = (RAIL_TOP_H + DRAWER_MAX_HEIGHT).min(avail);
+    let h = closed + (full - closed) * t;
+    Rect::from_center_size(
+        pos2(content.right() - MARGIN - width * 0.5, content.center().y),
+        vec2(width, h),
     )
 }
 
-/// Píldora abajo-centro que abre el dock.
+/// Píldora vertical en el borde derecho que abre el menú.
 pub fn draw_handle(ui: &mut Ui, content: Rect, preset: VisualPreset) -> Response {
     let rect = Rect::from_center_size(
-        pos2(content.center().x, content.bottom() - MARGIN - 14.0),
-        vec2(52.0, 28.0),
+        pos2(content.right() - MARGIN - 14.0, content.center().y),
+        vec2(28.0, 52.0),
     );
     let response = ui.interact(rect, Id::unique("veeet-dock-handle"), Sense::click());
     let hovered = response.hovered();
@@ -76,17 +83,18 @@ pub fn draw_handle(ui: &mut Ui, content: Rect, preset: VisualPreset) -> Response
     );
     paint_glyph(
         painter,
-        rect.center() - vec2(5.0, 0.0),
+        rect.center() - vec2(0.0, 9.0),
         Glyph::Gear,
         if hovered { INK } else { INK_SOFT },
     );
     // Punto de señal con el acento del preset activo.
-    painter.circle_filled(rect.center() + vec2(12.0, 0.0), 2.5, preset_accent(preset));
+    painter.circle_filled(rect.center() + vec2(0.0, 13.0), 2.5, preset_accent(preset));
     response.on_hover_text("Ajustes")
 }
 
-/// Dibuja el dock (y el cajón si está abierto). Muta `config` en sitio y
-/// devuelve los efectos que debe ejecutar la app.
+/// Dibuja el riel vertical derecho (con el cajón de pestañas debajo de los
+/// ajustes rápidos cuando está abierto). Muta `config` en sitio y devuelve
+/// los efectos que debe ejecutar la app.
 pub fn draw_dock(
     ui: &mut Ui,
     content: Rect,
@@ -99,110 +107,119 @@ pub fn draw_dock(
     let mut actions = Vec::new();
     let accent = preset_accent(config.visual.preset);
     let editable = presets.active().params_editable();
-    let dock = dock_rect(content);
 
     let t = ui
         .ctx()
         .animate_bool_with_time(Id::unique("veeet-drawer"), *drawer_open, 0.18);
-    if t > 0.001 {
-        draw_drawer(
-            ui,
-            content,
-            dock,
-            t,
-            *drawer_open,
-            current_tab,
-            config,
-            presets,
-            status,
-            accent,
-            &mut actions,
-        );
-    }
+    let rail = rail_rect(content, t);
 
     let painter = ui.painter();
-    // Sombra única y suave bajo el dock: lo separa del visualizador.
+    // Sombra única y suave hacia el centro: separa el riel del visualizador.
     painter.rect_filled(
-        dock.expand(6.0).translate(vec2(0.0, 3.0)),
+        rail.expand(6.0).translate(vec2(-3.0, 3.0)),
         24.0,
         Color32::from_black_alpha(70),
     );
-    painter.rect_filled(dock, 18.0, with_alpha(OBSIDIAN, 242));
+    painter.rect_filled(rail, 18.0, with_alpha(OBSIDIAN, 242));
     painter.rect_stroke(
-        dock,
+        rail,
         18.0,
         Stroke::new(1.0, hairline(14)),
         StrokeKind::Inside,
     );
 
-    let inner = dock.shrink2(vec2(12.0, 12.0));
+    let inner = rail.shrink2(vec2(12.0, 12.0));
     ui.scope_builder(
         UiBuilder::new()
             .max_rect(inner)
-            .layout(Layout::left_to_right(Align::Center)),
+            .layout(Layout::top_down(Align::Min)),
         |ui| {
             apply_style(ui, accent);
+            ui.set_width(inner.width());
             ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
 
-            preset_menu(
-                ui,
-                config.visual.preset,
-                presets,
-                &mut config.shuffle.enabled,
-                accent,
-                &mut actions,
-            );
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
-                if icon_button(ui, Glyph::Close, accent, false)
-                    .on_hover_text("Cerrar")
-                    .clicked()
-                {
-                    actions.push(MenuAction::Close);
-                }
-                let (glyph, hint) = if *drawer_open {
-                    (Glyph::ChevronDown, "Ocultar ajustes")
-                } else {
-                    (Glyph::ChevronUp, "Más ajustes")
-                };
-                if icon_button(ui, glyph, accent, *drawer_open)
-                    .on_hover_text(hint)
-                    .clicked()
-                {
-                    *drawer_open = !*drawer_open;
-                }
-                ui.add_enabled_ui(status.can_undo, |ui| {
-                    if icon_button(ui, Glyph::Undo, accent, false)
-                        .on_hover_text("Deshacer")
-                        .on_disabled_hover_text("Nada que deshacer")
+            // Barra superior: escena activa y rejilla de escenas; a la
+            // derecha, cerrar, cajón y deshacer.
+            ui.horizontal(|ui| {
+                preset_menu(
+                    ui,
+                    config.visual.preset,
+                    presets,
+                    &mut config.shuffle.enabled,
+                    accent,
+                    &mut actions,
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
+                    if icon_button(ui, Glyph::Close, accent, false)
+                        .on_hover_text("Cerrar")
                         .clicked()
                     {
-                        actions.push(MenuAction::Undo);
+                        actions.push(MenuAction::Close);
                     }
-                });
-                ui.add_space(8.0);
-                divider(ui);
-                ui.add_space(12.0);
-
-                // Ajustes rápidos: hasta cuatro, los que quepan (≥ 120 px cada uno).
-                const GAP: f32 = 18.0;
-                let avail = ui.available_width() - 12.0;
-                let count = (((avail + GAP) / (120.0 + GAP)) as usize).min(QUICK_CONTROLS);
-                if count > 0 {
-                    ui.spacing_mut().item_spacing.x = GAP;
-                    let width = ((avail - GAP * (count - 1) as f32) / count as f32).min(170.0);
-                    // Los importados son de solo lectura.
-                    ui.add_enabled_ui(editable, |ui| {
-                        // El layout va de derecha a izquierda: el primero queda
-                        // junto a los botones.
-                        for k in 0..count {
-                            let (label, value, range) = quick_control(&mut config.visual, k);
-                            quick_slider(ui, label, value, range, accent, width);
+                    // El cajón crece hacia abajo por el riel.
+                    let (glyph, hint) = if *drawer_open {
+                        (Glyph::ChevronUp, "Ocultar ajustes")
+                    } else {
+                        (Glyph::ChevronDown, "Más ajustes")
+                    };
+                    if icon_button(ui, glyph, accent, *drawer_open)
+                        .on_hover_text(hint)
+                        .clicked()
+                    {
+                        *drawer_open = !*drawer_open;
+                    }
+                    ui.add_enabled_ui(status.can_undo, |ui| {
+                        if icon_button(ui, Glyph::Undo, accent, false)
+                            .on_hover_text("Deshacer")
+                            .on_disabled_hover_text("Nada que deshacer")
+                            .clicked()
+                        {
+                            actions.push(MenuAction::Undo);
                         }
                     });
+                });
+            });
+
+            ui.add_space(10.0);
+            let y = ui.cursor().top();
+            ui.painter()
+                .hline(inner.x_range(), y, Stroke::new(1.0, hairline(EDGE_REST)));
+            ui.add_space(6.0);
+            group_label(ui, "AJUSTES RÁPIDOS", accent);
+
+            // Los cuatro que más se tocan, uno por fila. Los importados son
+            // de solo lectura.
+            ui.add_enabled_ui(editable, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for k in 0..QUICK_CONTROLS {
+                    let (label, value, range) = quick_control(&mut config.visual, k);
+                    quick_slider(ui, label, value, range, accent, inner.width());
                 }
             });
+
+            // El cajón ocupa lo que queda del riel, debajo de los rápidos.
+            if t > 0.001 {
+                ui.add_space(4.0);
+                let y = ui.cursor().top();
+                ui.painter()
+                    .hline(inner.x_range(), y, Stroke::new(1.0, hairline(EDGE_REST)));
+                ui.add_space(8.0);
+                let area =
+                    Rect::from_min_max(pos2(inner.left(), ui.cursor().top()), inner.right_bottom());
+                draw_drawer(
+                    ui,
+                    area,
+                    t,
+                    *drawer_open,
+                    current_tab,
+                    config,
+                    presets,
+                    status,
+                    accent,
+                    &mut actions,
+                );
+            }
         },
     );
 
@@ -238,8 +255,36 @@ fn secondary_control(
         VisualPreset::Scope => ("SENSIBILIDAD", &mut visual.sensitivity, r::SENSITIVITY),
         VisualPreset::Windmill => ("ANCHO", &mut visual.windmill_width, r::WINDMILL_WIDTH),
         VisualPreset::Niagara => ("ESTELA", &mut visual.fx_trail, r::TRAIL),
-        VisualPreset::XMarks => ("FLUJO", &mut visual.xmarks_speed, r::XMARKS_SPEED),
-        VisualPreset::Particles => ("EXPLOSIÓN", &mut visual.particles_burst, r::PARTICLES_BURST),
+        VisualPreset::XMarks => ("FLUJO", &mut visual.xmarks_zoom, r::XMARKS_ZOOM),
+        VisualPreset::Particles => (
+            "TENSIÓN",
+            &mut visual.particles_tension,
+            r::PARTICLES_TENSION,
+        ),
+        VisualPreset::Corona => ("RAYOS", &mut visual.corona_amplitude, r::CORONA_AMPLITUDE),
+        VisualPreset::Spikes => ("AMPLITUD", &mut visual.spike_amplitude, r::SPIKE_AMPLITUDE),
+        VisualPreset::Sphere => ("HINCHAZÓN", &mut visual.sphere_bulge, r::SPHERE_BULGE),
+        VisualPreset::Gravity => ("TIRÓN", &mut visual.sphere_bulge, r::SPHERE_BULGE),
+        VisualPreset::Plenoptic => ("CICLO", &mut visual.plen_cycle, r::PLEN_CYCLE),
+        VisualPreset::Attractor => ("CAOS", &mut visual.attractor_rho, r::ATTRACTOR_RHO),
+    }
+}
+
+/// ¿Está activa esta variante del motor en los params del preset en curso?
+fn variant_active(params: &VisualCfg, preset: VisualPreset, variant: u32) -> bool {
+    match preset {
+        VisualPreset::Sphere => params.sphere_mode == variant,
+        VisualPreset::Plenoptic => params.plen_mode == variant,
+        _ => true,
+    }
+}
+
+/// La variante guardada en los params de un preset, para su icono.
+fn engine_variant(preset: VisualPreset, params: &VisualCfg) -> u32 {
+    match preset {
+        VisualPreset::Sphere => params.sphere_mode,
+        VisualPreset::Plenoptic => params.plen_mode,
+        _ => 0,
     }
 }
 
@@ -257,15 +302,30 @@ fn preset_menu(
     let ctx = ui.ctx().clone();
     let mut open = ctx.data(|d| d.get_temp::<bool>(menu_id)).unwrap_or(false);
     let mut active_name = presets.active().preset.name.clone();
+    // Los motores con variantes muestran cuál está activa.
+    let active_params = presets.active_params();
+    match engine {
+        VisualPreset::Sphere => active_name.push_str(if active_params.sphere_mode == 1 {
+            " · pulso"
+        } else {
+            " · burbuja"
+        }),
+        VisualPreset::Plenoptic => active_name.push_str(match active_params.plen_mode {
+            1 => " · líneas",
+            2 => " · barras",
+            _ => " · círculos",
+        }),
+        _ => {}
+    }
     if *shuffle {
         active_name.push_str(" · aleatorio");
     }
-    let button = preset_tile(ui, engine, true, accent).on_hover_text(active_name);
-    // Mismo icono que "Más ajustes", junto al preset activo.
+    let button = preset_tile(ui, engine, 0, true, accent).on_hover_text(active_name);
+    // Mismo icono que "Más ajustes": la rejilla cae debajo de la barra.
     let (glyph, hint) = if open {
-        (Glyph::ChevronDown, "Ocultar escenas")
+        (Glyph::ChevronUp, "Ocultar escenas")
     } else {
-        (Glyph::ChevronUp, "Escenas")
+        (Glyph::ChevronDown, "Escenas")
     };
     let toggle_button = icon_button(ui, glyph, accent, open).on_hover_text(hint);
     let toggled = button.clicked() || toggle_button.clicked();
@@ -283,8 +343,8 @@ fn preset_menu(
         let active_id = presets.active_id().to_string();
         let area = egui::Area::new(menu_id.with("area"))
             .order(egui::Order::Foreground)
-            .pivot(egui::Align2::LEFT_BOTTOM)
-            .fixed_pos(button.rect.left_top() - vec2(PAD, 12.0))
+            .pivot(egui::Align2::LEFT_TOP)
+            .fixed_pos(button.rect.left_bottom() + vec2(-PAD, 8.0))
             .show(&ctx, |ui| {
                 egui::Frame::new()
                     .fill(with_alpha(SLATE, 248))
@@ -295,10 +355,20 @@ fn preset_menu(
                         ui.set_width(width);
                         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
                         // «Aleatorio» es una escena más: la última casilla.
-                        // Elegir cualquier otra escena lo apaga.
+                        // Elegir cualquier otra escena lo apaga. Los motores
+                        // con variantes (Esfera, Plenóptico) muestran una
+                        // casilla por variante para elegir sin entrar a ajustes.
                         let on = *shuffle;
-                        let tiles: Vec<Option<VisualPreset>> = VisualPreset::all()
+                        let tiles: Vec<Option<(VisualPreset, u32)>> = VisualPreset::all()
                             .into_iter()
+                            .flat_map(|engine| {
+                                let variants = match engine {
+                                    VisualPreset::Sphere => 2,
+                                    VisualPreset::Plenoptic => 3,
+                                    _ => 1,
+                                };
+                                (0..variants).map(move |variant| (engine, variant))
+                            })
                             .map(Some)
                             .chain([None])
                             .collect();
@@ -306,20 +376,45 @@ fn preset_menu(
                             ui.horizontal(|ui| {
                                 for &item in row {
                                     match item {
-                                        Some(preset) => {
+                                        Some((preset, variant)) => {
                                             let id = builtin_id(preset);
-                                            let selected = !on && active_id == id;
+                                            let active = variant_active(
+                                                presets.active_params(),
+                                                preset,
+                                                variant,
+                                            );
+                                            let selected = !on && active_id == id && active;
                                             if preset_tile(
                                                 ui,
                                                 preset,
+                                                variant,
                                                 selected,
                                                 preset_accent(preset),
                                             )
-                                            .on_hover_text(preset_word(preset))
+                                            .on_hover_text(preset_variant_label(preset, variant))
                                             .clicked()
                                             {
-                                                if active_id != id {
-                                                    actions.push(MenuAction::SelectPreset(id));
+                                                match preset {
+                                                    // Los motores con variantes siempre
+                                                    // van por la acción que además
+                                                    // fija la variante activa.
+                                                    VisualPreset::Sphere
+                                                    | VisualPreset::Plenoptic => {
+                                                        if !(active_id == id && active) {
+                                                            actions.push(
+                                                                MenuAction::SelectPresetVariant {
+                                                                    engine: preset,
+                                                                    variant,
+                                                                },
+                                                            );
+                                                        }
+                                                    }
+                                                    _ => {
+                                                        if active_id != id {
+                                                            actions
+                                                                .push(MenuAction::SelectPreset(id));
+                                                        }
+                                                    }
                                                 }
                                                 *shuffle = false;
                                                 open = false;
@@ -421,6 +516,7 @@ fn preset_row(ui: &mut Ui, entry: &Entry, selected: bool) -> Response {
         &painter,
         icon,
         engine,
+        engine_variant(engine, &entry.preset.params),
         if selected { accent } else { INK_MUTED },
     );
     let right = match entry.origin {
@@ -467,10 +563,17 @@ fn primary_control(
         VisualPreset::WaveRing => ("ESTELA", &mut visual.ring_trail, r::TRAIL),
         VisualPreset::Alchemy => ("ESTELA", &mut visual.alchemy_trail, r::TRAIL),
         VisualPreset::Ambience => ("VELOCIDAD", &mut visual.ambience_speed, r::AMBIENCE_SPEED),
-        VisualPreset::Scope | VisualPreset::Particles => ("ESTELA", &mut visual.fx_trail, r::TRAIL),
+        VisualPreset::Scope | VisualPreset::Particles | VisualPreset::Corona => {
+            ("ESTELA", &mut visual.fx_trail, r::TRAIL)
+        }
         VisualPreset::Niagara => ("VELOCIDAD", &mut visual.niagara_speed, r::NIAGARA_SPEED),
         VisualPreset::Windmill => ("GIRO", &mut visual.windmill_speed, r::WINDMILL_SPEED),
         VisualPreset::XMarks => ("GIRO", &mut visual.xmarks_spin, r::XMARKS_SPIN),
+        VisualPreset::Spikes => ("GIRO", &mut visual.spike_speed, r::SPIKE_SPEED),
+        VisualPreset::Sphere => ("VELOCIDAD", &mut visual.sphere_speed, r::SPHERE_SPEED),
+        VisualPreset::Gravity => ("JALÓN", &mut visual.pull_slide, r::PULL_SLIDE),
+        VisualPreset::Plenoptic => ("ESTELA", &mut visual.fx_trail, r::TRAIL),
+        VisualPreset::Attractor => ("VELOCIDAD", &mut visual.attractor_speed, r::ATTRACTOR_SPEED),
     }
 }
 
@@ -486,7 +589,13 @@ fn glow_of(visual: &mut VisualCfg) -> &mut f32 {
         | VisualPreset::Niagara
         | VisualPreset::Windmill
         | VisualPreset::XMarks
-        | VisualPreset::Particles => &mut visual.fx_glow,
+        | VisualPreset::Particles
+        | VisualPreset::Corona
+        | VisualPreset::Spikes
+        | VisualPreset::Sphere
+        | VisualPreset::Gravity
+        | VisualPreset::Plenoptic
+        | VisualPreset::Attractor => &mut visual.fx_glow,
     }
 }
 
@@ -504,8 +613,7 @@ struct TabCtx<'a> {
 #[allow(clippy::too_many_arguments)]
 fn draw_drawer(
     ui: &mut Ui,
-    content: Rect,
-    dock: Rect,
+    area: Rect,
     t: f32,
     open: bool,
     current_tab: &mut MenuTab,
@@ -515,16 +623,9 @@ fn draw_drawer(
     accent: Color32,
     actions: &mut Vec<MenuAction>,
 ) {
-    let height = DRAWER_MAX_HEIGHT
-        .min(dock.top() - content.top() - DRAWER_GAP - MARGIN)
-        .max(120.0);
-    let slide = (1.0 - t) * 10.0;
-    let bottom = dock.top() - DRAWER_GAP + slide;
-    let rect = Rect::from_min_max(
-        pos2(dock.left(), bottom - height),
-        pos2(dock.right(), bottom),
-    );
-
+    // El cajón ya no tiene panel propio: ocupa lo que queda del riel hacia
+    // abajo y entra en fundido con `t`.
+    let rect = area;
     ui.scope_builder(
         UiBuilder::new()
             .max_rect(rect)
@@ -534,190 +635,158 @@ fn draw_drawer(
             if !open {
                 ui.disable();
             }
-            let painter = ui.painter();
-            painter.rect_filled(rect, 16.0, with_alpha(SLATE, 246));
-            painter.rect_stroke(
-                rect,
-                16.0,
-                Stroke::new(1.0, hairline(14)),
-                StrokeKind::Inside,
-            );
-            // Hilo de señal superior con el acento del preset.
-            painter.hline(
-                (rect.left() + 24.0)..=(rect.right() - 24.0),
-                rect.top() + 0.5,
-                Stroke::new(1.0, with_alpha(accent, 120)),
-            );
+            let inner = rect;
+            apply_style(ui, accent);
+            ui.set_width(inner.width());
 
-            let inner = rect.shrink2(vec2(18.0, 10.0));
-            ui.scope_builder(
-                UiBuilder::new()
-                    .max_rect(inner)
-                    .layout(Layout::top_down(Align::Min)),
-                |ui| {
-                    apply_style(ui, accent);
-                    ui.set_width(inner.width());
-
-                    // Dos grupos: lo que guarda esta escena y lo general de la
-                    // app. Cada grupo recuerda su última pestaña.
-                    let group = current_tab.group();
-                    let memory = Id::unique("veeet-tab-memory");
+            // Dos grupos: lo que guarda esta escena y lo general de la
+            // app. Cada grupo recuerda su última pestaña.
+            let group = current_tab.group();
+            let memory = Id::unique("veeet-tab-memory");
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let scene_label = format!("Escena · {}", presets.active().preset.name);
+                for (target, label, hover) in [
+                    (
+                        TabGroup::Scene,
+                        scene_label.as_str(),
+                        "Ajustes que se guardan en esta escena",
+                    ),
+                    (
+                        TabGroup::General,
+                        "General",
+                        "Ajustes de la app, iguales en todas las escenas",
+                    ),
+                ] {
+                    let response = if group == target {
+                        accent_button(ui, label, accent)
+                    } else {
+                        ghost_button(ui, label)
+                    };
+                    if response.on_hover_text(hover).clicked() && group != target {
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(memory.with(group == TabGroup::Scene), *current_tab)
+                        });
+                        *current_tab = ui
+                            .ctx()
+                            .data(|d| d.get_temp::<MenuTab>(memory.with(target == TabGroup::Scene)))
+                            .unwrap_or(MenuTab::tabs(target)[0]);
+                    }
+                }
+            });
+            ui.add_space(2.0);
+            egui::ScrollArea::horizontal()
+                .id_salt("veeet-tabs")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let scene_label = format!("Escena · {}", presets.active().preset.name);
-                        for (target, label, hover) in [
-                            (
-                                TabGroup::Scene,
-                                scene_label.as_str(),
-                                "Ajustes que se guardan en esta escena",
-                            ),
-                            (
-                                TabGroup::General,
-                                "General",
-                                "Ajustes de la app, iguales en todas las escenas",
-                            ),
-                        ] {
-                            let response = if group == target {
-                                accent_button(ui, label, accent)
-                            } else {
-                                ghost_button(ui, label)
-                            };
-                            if response.on_hover_text(hover).clicked() && group != target {
-                                ui.ctx().data_mut(|d| {
-                                    d.insert_temp(
-                                        memory.with(group == TabGroup::Scene),
-                                        *current_tab,
-                                    )
-                                });
-                                *current_tab = ui
-                                    .ctx()
-                                    .data(|d| {
-                                        d.get_temp::<MenuTab>(
-                                            memory.with(target == TabGroup::Scene),
-                                        )
-                                    })
-                                    .unwrap_or(MenuTab::tabs(target)[0]);
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for &candidate in MenuTab::tabs(current_tab.group()) {
+                            let label = candidate.label(config.visual.preset);
+                            if tab(ui, label, *current_tab == candidate, accent).clicked() {
+                                *current_tab = candidate;
                             }
                         }
                     });
-                    ui.add_space(2.0);
-                    egui::ScrollArea::horizontal()
-                        .id_salt("veeet-tabs")
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                for &candidate in MenuTab::tabs(current_tab.group()) {
-                                    let label = candidate.label(config.visual.preset);
-                                    if tab(ui, label, *current_tab == candidate, accent).clicked() {
-                                        *current_tab = candidate;
-                                    }
-                                }
-                            });
-                        });
-                    let y = ui.cursor().top();
-                    ui.painter()
-                        .hline(inner.x_range(), y, Stroke::new(1.0, hairline(EDGE_REST)));
-                    ui.add_space(12.0);
+                });
+            let y = ui.cursor().top();
+            ui.painter()
+                .hline(inner.x_range(), y, Stroke::new(1.0, hairline(EDGE_REST)));
+            ui.add_space(12.0);
 
-                    let footer_height = 46.0;
-                    let scroll_height = (ui.available_height() - footer_height).max(40.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(scroll_height)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
-                            let wide = ui.available_width() >= TWO_COLUMN_MIN;
-                            let editable = presets.active().params_editable();
-                            let mut cx = TabCtx {
-                                config: &mut *config,
-                                presets: &mut *presets,
-                                actions: &mut *actions,
-                                accent,
-                                audio: status.audio,
-                                apps: status.apps,
-                                update: status.update,
-                            };
-                            let per_preset = current_tab.group() == TabGroup::Scene;
-                            if per_preset {
-                                preset_banner(ui, &mut cx);
-                            }
-                            // Las descripciones de los campos dependen del motor.
-                            set_describe_engine(ui.ctx(), cx.config.visual.preset);
-                            ui.add_enabled_ui(editable || !per_preset, |ui| match *current_tab {
-                                MenuTab::Preset => tab_preset(ui, wide, &mut cx),
-                                MenuTab::Light => tab_light(ui, wide, &mut cx),
-                                MenuTab::Color => tab_color(ui, wide, &mut cx),
-                                MenuTab::Grid => tab_grid(ui, wide, &mut cx),
-                                MenuTab::Reaction => tab_reaction(ui, wide, &mut cx),
-                                MenuTab::Library => tab_library(ui, wide, &mut cx),
-                                MenuTab::Market => tab_market(ui, &mut cx),
-                                MenuTab::Shuffle => tab_shuffle(ui, wide, &mut cx),
-                                MenuTab::Window => tab_window(ui, wide, &mut cx),
-                                MenuTab::Audio => tab_audio(ui, wide, &mut cx),
-                            });
-                        });
-
-                    let y = ui.cursor().top() + 4.0;
-                    ui.painter()
-                        .hline(inner.x_range(), y, Stroke::new(1.0, hairline(EDGE_REST)));
-                    ui.add_space(12.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        if ghost_button(ui, "Salir").clicked() {
-                            actions.push(MenuAction::Quit);
-                        }
-                        if ghost_button(ui, "Ocultar").clicked() {
-                            actions.push(MenuAction::Hide);
-                        }
-                        let can_undo = status.can_undo;
-                        if ui
-                            .add_enabled_ui(can_undo, |ui| ghost_button(ui, "Deshacer"))
-                            .inner
-                            .on_hover_text("Deshacer el último cambio")
-                            .clicked()
-                        {
-                            actions.push(MenuAction::Undo);
-                        }
-                        let tab_name = current_tab.label(config.visual.preset);
-                        let can_reset = current_tab.resettable()
-                            && (presets.active().params_editable()
-                                || *current_tab == MenuTab::Window);
-                        if current_tab.resettable()
-                            && ui
-                                .add_enabled_ui(can_reset, |ui| ghost_button(ui, "Restablecer"))
-                                .inner
-                                .on_hover_text(format!(
-                                    "Restablecer solo «{tab_name}» de este preset"
-                                ))
-                                .clicked()
-                        {
-                            actions.push(MenuAction::Reset(*current_tab));
-                        }
-                        if accent_button(ui, "Guardar", accent).clicked() {
-                            actions.push(MenuAction::Save);
-                        }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.add(
-                                Label::new(match status.notice {
-                                    Some(notice) => {
-                                        RichText::new(notice).font(mono(9.5)).color(INK_SOFT)
-                                    }
-                                    None => RichText::new(format!(
-                                        "{} · {} · {:.0} fps · F11",
-                                        presets.active().preset.name,
-                                        status.source,
-                                        status.fps
-                                    ))
-                                    .font(mono(9.5))
-                                    .color(INK_FAINT),
-                                })
-                                .truncate(),
-                            );
-                        });
+            let footer_height = 78.0;
+            let scroll_height = (ui.available_height() - footer_height).max(40.0);
+            egui::ScrollArea::vertical()
+                .max_height(scroll_height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                    let wide = ui.available_width() >= TWO_COLUMN_MIN;
+                    let editable = presets.active().params_editable();
+                    let mut cx = TabCtx {
+                        config: &mut *config,
+                        presets: &mut *presets,
+                        actions: &mut *actions,
+                        accent,
+                        audio: status.audio,
+                        apps: status.apps,
+                        update: status.update,
+                    };
+                    let per_preset = current_tab.group() == TabGroup::Scene;
+                    if per_preset {
+                        preset_banner(ui, &mut cx);
+                    }
+                    // Las descripciones de los campos dependen del motor.
+                    set_describe_engine(ui.ctx(), cx.config.visual.preset);
+                    ui.add_enabled_ui(editable || !per_preset, |ui| match *current_tab {
+                        MenuTab::Preset => tab_preset(ui, wide, &mut cx),
+                        MenuTab::Light => tab_light(ui, wide, &mut cx),
+                        MenuTab::Color => tab_color(ui, wide, &mut cx),
+                        MenuTab::Grid => tab_grid(ui, wide, &mut cx),
+                        MenuTab::Reaction => tab_reaction(ui, wide, &mut cx),
+                        MenuTab::Library => tab_library(ui, wide, &mut cx),
+                        MenuTab::Market => tab_market(ui, &mut cx),
+                        MenuTab::Shuffle => tab_shuffle(ui, wide, &mut cx),
+                        MenuTab::Window => tab_window(ui, wide, &mut cx),
+                        MenuTab::Audio => tab_audio(ui, wide, &mut cx),
                     });
-                },
+                });
+
+            let y = ui.cursor().top() + 4.0;
+            ui.painter()
+                .hline(inner.x_range(), y, Stroke::new(1.0, hairline(EDGE_REST)));
+            ui.add_space(10.0);
+            // El estado de la app va en su propia línea: el riel es angosto
+            // para compartirla con los botones.
+            ui.add(
+                Label::new(match status.notice {
+                    Some(notice) => RichText::new(notice).font(mono(9.5)).color(INK_SOFT),
+                    None => RichText::new(format!(
+                        "{} · {} · {:.0} fps · F11",
+                        presets.active().preset.name,
+                        status.source,
+                        status.fps
+                    ))
+                    .font(mono(9.5))
+                    .color(INK_FAINT),
+                })
+                .truncate(),
             );
+            ui.add_space(6.0);
+            // Botones de acción: si no caben en una línea, se envuelven.
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                if accent_button(ui, "Guardar", accent).clicked() {
+                    actions.push(MenuAction::Save);
+                }
+                let tab_name = current_tab.label(config.visual.preset);
+                let can_reset = current_tab.resettable()
+                    && (presets.active().params_editable() || *current_tab == MenuTab::Window);
+                if current_tab.resettable()
+                    && ui
+                        .add_enabled_ui(can_reset, |ui| ghost_button(ui, "Restablecer"))
+                        .inner
+                        .on_hover_text(format!("Restablecer solo «{tab_name}» de este preset"))
+                        .clicked()
+                {
+                    actions.push(MenuAction::Reset(*current_tab));
+                }
+                let can_undo = status.can_undo;
+                if ui
+                    .add_enabled_ui(can_undo, |ui| ghost_button(ui, "Deshacer"))
+                    .inner
+                    .on_hover_text("Deshacer el último cambio")
+                    .clicked()
+                {
+                    actions.push(MenuAction::Undo);
+                }
+                if ghost_button(ui, "Ocultar").clicked() {
+                    actions.push(MenuAction::Hide);
+                }
+                if ghost_button(ui, "Salir").clicked() {
+                    actions.push(MenuAction::Quit);
+                }
+            });
         },
     );
 }
@@ -939,6 +1008,180 @@ fn tab_preset(ui: &mut Ui, wide: bool, cx: &mut TabCtx<'_>) {
                 toggle(ui, &mut v.scope_mirror, "Onda en espejo", a);
             },
         ),
+        VisualPreset::Corona => two_col(
+            ui,
+            wide,
+            cx,
+            |ui, cx| {
+                let (a, v) = (cx.accent, &mut cx.config.visual);
+                group_label(ui, "RAYOS", a);
+                slider_u32(ui, "rayos", &mut v.corona_rays, r::CORONA_RAYS, a);
+                slider(ui, "giro", &mut v.corona_speed, r::CORONA_SPEED, a);
+                slider(
+                    ui,
+                    "estiramiento",
+                    &mut v.corona_amplitude,
+                    r::CORONA_AMPLITUDE,
+                    a,
+                );
+                slider(ui, "grosor", &mut v.line_width, r::LINE_WIDTH, a);
+                slider(ui, "sensibilidad", &mut v.sensitivity, r::SENSITIVITY, a);
+            },
+            |ui, cx| {
+                let (a, v) = (cx.accent, &mut cx.config.visual);
+                group_label(ui, "FOGONAZO", a);
+                slider(ui, "impulso", &mut v.corona_flare, r::CORONA_FLARE, a);
+                slider(ui, "estela", &mut v.fx_trail, r::TRAIL, a);
+                slider(ui, "suavizado", &mut v.smoothing, r::UNIT, a);
+                hint(ui, "En cada golpe la corona late y empuja la estela.");
+            },
+        ),
+        VisualPreset::Spikes => two_col(
+            ui,
+            wide,
+            cx,
+            |ui, cx| {
+                let (a, v) = (cx.accent, &mut cx.config.visual);
+                group_label(ui, "RAYOS", a);
+                slider_u32(ui, "rayos", &mut v.spike_rays, r::SPIKE_RAYS, a);
+                slider(
+                    ui,
+                    "estiramiento",
+                    &mut v.spike_amplitude,
+                    r::SPIKE_AMPLITUDE,
+                    a,
+                );
+                slider(ui, "grosor", &mut v.line_width, r::LINE_WIDTH, a);
+                slider(ui, "sensibilidad", &mut v.sensitivity, r::SENSITIVITY, a);
+            },
+            |ui, cx| {
+                let (a, v) = (cx.accent, &mut cx.config.visual);
+                group_label(ui, "GIRO", a);
+                slider(ui, "giro", &mut v.spike_speed, r::SPIKE_SPEED, a);
+                slider(ui, "estela", &mut v.fx_trail, r::TRAIL, a);
+                slider(ui, "suavizado", &mut v.smoothing, r::UNIT, a);
+                hint(ui, "Los graves aceleran el giro (Bass Spin).");
+            },
+        ),
+        VisualPreset::Sphere => two_col(
+            ui,
+            wide,
+            cx,
+            |ui, cx| {
+                let (a, v) = (cx.accent, &mut cx.config.visual);
+                group_label(ui, "ESFERA", a);
+                slider_u32(ui, "zonas", &mut v.sphere_rings, r::SPHERE_RINGS, a);
+                slider(ui, "densidad", &mut v.sphere_density, r::SPHERE_DENSITY, a);
+                slider(ui, "giro", &mut v.sphere_speed, r::SPHERE_SPEED, a);
+                slider(ui, "sensibilidad", &mut v.sensitivity, r::SENSITIVITY, a);
+                if accent_button(ui, "barajear zonas", a).clicked() {
+                    v.sphere_shuffle = v.sphere_shuffle.wrapping_add(1);
+                }
+            },
+            |ui, cx| {
+                let (a, v) = (cx.accent, &mut cx.config.visual);
+                group_label(ui, "DEFORMACIÓN", a);
+                slider(ui, "hinchazón", &mut v.sphere_bulge, r::SPHERE_BULGE, a);
+                slider(ui, "ancho de punta", &mut v.sphere_tip, r::SPHERE_TIP, a);
+                slider(ui, "grosor", &mut v.particles_size, r::PARTICLES_SIZE, a);
+                slider(ui, "estela", &mut v.fx_trail, r::TRAIL, a);
+                slider(ui, "suavizado", &mut v.smoothing, r::UNIT, a);
+                hint(
+                    ui,
+                    "La superficie se reparte en zonas (cada una, una banda) y la red de puntos se estira donde suena cada golpe.",
+                );
+            },
+        ),
+        VisualPreset::Gravity => two_col(
+            ui,
+            wide,
+            cx,
+            |ui, cx| {
+                let (a, v) = (cx.accent, &mut cx.config.visual);
+                group_label(ui, "ESFERA", a);
+                slider(ui, "radio", &mut v.pull_radius, r::PULL_RADIUS, a);
+                slider(ui, "densidad", &mut v.sphere_density, r::SPHERE_DENSITY, a);
+                slider(ui, "giro", &mut v.sphere_speed, r::SPHERE_SPEED, a);
+                slider(ui, "grosor", &mut v.particles_size, r::PARTICLES_SIZE, a);
+                slider(ui, "sensibilidad", &mut v.sensitivity, r::SENSITIVITY, a);
+            },
+            |ui, cx| {
+                let (a, v) = (cx.accent, &mut cx.config.visual);
+                group_label(ui, "JALÓN", a);
+                slider(ui, "tirón", &mut v.sphere_bulge, r::SPHERE_BULGE, a);
+                slider_u32(ui, "picos", &mut v.pull_peaks, r::PULL_PEAKS, a);
+                slider(ui, "jalón", &mut v.pull_slide, r::PULL_SLIDE, a);
+                slider(ui, "ancho de punta", &mut v.sphere_tip, r::SPHERE_TIP, a);
+                choice(ui, "textura", &mut v.pull_texture, &["red", "líquida"], a);
+                slider(ui, "estela", &mut v.fx_trail, r::TRAIL, a);
+                slider(ui, "suavizado", &mut v.smoothing, r::UNIT, a);
+                hint(
+                    ui,
+                    "Una esfera en una sola pieza y de un solo color, que salta en cada golpe: nace un pico al azar, estira la superficie como espina y jala a los puntos cercanos; el más fuerte inclina a la esfera entera.",
+                );
+            },
+        ),
+        VisualPreset::Plenoptic => two_col(
+            ui,
+            wide,
+            cx,
+            |ui, cx| {
+                let (a, v) = (cx.accent, &mut cx.config.visual);
+                group_label(ui, "ESTILO", a);
+                slider(ui, "grosor", &mut v.line_width, r::LINE_WIDTH, a);
+                slider(ui, "sensibilidad", &mut v.sensitivity, r::SENSITIVITY, a);
+            },
+            |ui, cx| {
+                let (a, v) = (cx.accent, &mut cx.config.visual);
+                group_label(ui, "HUMO", a);
+                slider(ui, "ciclo de color", &mut v.plen_cycle, r::PLEN_CYCLE, a);
+                slider(ui, "estela", &mut v.fx_trail, r::TRAIL, a);
+                slider(ui, "suavizado", &mut v.smoothing, r::UNIT, a);
+                hint(ui, "La paleta cicla como el original (120 s en círculos).");
+            },
+        ),
+        VisualPreset::Attractor => two_col(
+            ui,
+            wide,
+            cx,
+            |ui, cx| {
+                let (a, v) = (cx.accent, &mut cx.config.visual);
+                group_label(ui, "ATRACTOR", a);
+                choice(
+                    ui,
+                    "sistema",
+                    &mut v.attractor_system,
+                    &["lorenz", "rössler", "aizawa", "thomas"],
+                    a,
+                );
+                slider(
+                    ui,
+                    "velocidad",
+                    &mut v.attractor_speed,
+                    r::ATTRACTOR_SPEED,
+                    a,
+                );
+                slider(ui, "caos", &mut v.attractor_rho, r::ATTRACTOR_RHO, a);
+            },
+            |ui, cx| {
+                let (a, v) = (cx.accent, &mut cx.config.visual);
+                group_label(ui, "COLAS", a);
+                slider_u32(
+                    ui,
+                    "trayectorias",
+                    &mut v.attractor_trails,
+                    r::ATTRACTOR_TRAILS,
+                    a,
+                );
+                slider(ui, "tamaño", &mut v.attractor_scale, r::ATTRACTOR_SCALE, a);
+                slider(ui, "estela", &mut v.fx_trail, r::TRAIL, a);
+                slider(ui, "brillo", &mut v.fx_glow, r::GLOW, a);
+                hint(
+                    ui,
+                    "Los graves estiran el caos; el golpe empuja la trayectoria.",
+                );
+            },
+        ),
         VisualPreset::XMarks => two_col(
             ui,
             wide,
@@ -947,7 +1190,6 @@ fn tab_preset(ui: &mut Ui, wide: bool, cx: &mut TabCtx<'_>) {
                 let (a, v) = (cx.accent, &mut cx.config.visual);
                 group_label(ui, "X", a);
                 slider(ui, "giro", &mut v.xmarks_spin, r::XMARKS_SPIN, a);
-                slider_u32(ui, "brazos", &mut v.xmarks_arms, r::XMARKS_ARMS, a);
                 slider3(
                     ui,
                     "amplitud de la onda",
@@ -961,11 +1203,20 @@ fn tab_preset(ui: &mut Ui, wide: bool, cx: &mut TabCtx<'_>) {
             |ui, cx| {
                 let (a, v) = (cx.accent, &mut cx.config.visual);
                 group_label(ui, "LÍQUIDO", a);
-                slider(ui, "flujo", &mut v.xmarks_speed, r::XMARKS_SPEED, a);
-                slider(ui, "ondulación", &mut v.xmarks_curve, r::XMARKS_CURVE, a);
-                slider(ui, "pulso", &mut v.xmarks_road, r::XMARKS_ROAD, a);
+                slider(ui, "flujo", &mut v.xmarks_zoom, r::XMARKS_ZOOM, a);
+                slider(
+                    ui,
+                    "sparkles",
+                    &mut v.xmarks_sparkles,
+                    r::XMARKS_SPARKLES,
+                    a,
+                );
                 slider(ui, "estela", &mut v.fx_trail, r::TRAIL, a);
                 slider(ui, "suavizado", &mut v.smoothing, r::UNIT, a);
+                hint(
+                    ui,
+                    "La X solo se dibuja en cada golpe; la estela es el líquido.",
+                );
             },
         ),
         VisualPreset::Particles => two_col(
@@ -974,43 +1225,34 @@ fn tab_preset(ui: &mut Ui, wide: bool, cx: &mut TabCtx<'_>) {
             cx,
             |ui, cx| {
                 let (a, v) = (cx.accent, &mut cx.config.visual);
-                group_label(ui, "PARTÍCULAS", a);
-                slider_u32(
-                    ui,
-                    "cantidad",
-                    &mut v.particles_count,
-                    r::PARTICLES_COUNT,
-                    a,
-                );
+                group_label(ui, "MALLA", a);
+                slider_u32(ui, "rejilla", &mut v.particles_grid, r::PARTICLES_GRID, a);
                 slider(
                     ui,
-                    "explosión en el golpe",
-                    &mut v.particles_burst,
-                    r::PARTICLES_BURST,
+                    "tensión",
+                    &mut v.particles_tension,
+                    r::PARTICLES_TENSION,
                     a,
                 );
                 slider(ui, "grosor", &mut v.particles_size, r::PARTICLES_SIZE, a);
-                slider(ui, "vida", &mut v.particles_life, r::PARTICLES_LIFE, a);
+                slider(ui, "enlaces", &mut v.particles_links, r::PARTICLES_LINKS, a);
                 slider(ui, "estela", &mut v.fx_trail, r::TRAIL, a);
             },
             |ui, cx| {
                 let (a, v) = (cx.accent, &mut cx.config.visual);
-                group_label(ui, "FLUJO", a);
+                group_label(ui, "GOLPE", a);
                 slider(
                     ui,
-                    "velocidad",
-                    &mut v.particles_speed,
-                    r::PARTICLES_SPEED,
-                    a,
-                );
-                slider(
-                    ui,
-                    "tamaño de remolinos",
-                    &mut v.particles_scale,
-                    r::PARTICLES_SCALE,
+                    "onda de choque",
+                    &mut v.particles_shock,
+                    r::PARTICLES_SHOCK,
                     a,
                 );
                 slider(ui, "suavizado", &mut v.smoothing, r::UNIT, a);
+                hint(
+                    ui,
+                    "Puntos en malla: los graves hinchan el centro y el golpe los enciende en onda.",
+                );
             },
         ),
         VisualPreset::Niagara => two_col(
@@ -1435,7 +1677,7 @@ fn tab_library(ui: &mut Ui, wide: bool, cx: &mut TabCtx<'_>) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 for engine in VisualPreset::all() {
-                    if preset_tile(ui, engine, false, preset_accent(engine))
+                    if preset_tile(ui, engine, 0, false, preset_accent(engine))
                         .on_hover_text(format!("Nuevo preset de {}", preset_word(engine)))
                         .clicked()
                     {
@@ -1597,6 +1839,7 @@ fn market_card(
                     ui.painter(),
                     rect.shrink(4.0),
                     engine,
+                    engine_variant(engine, &p.params),
                     preset_accent(engine),
                 );
                 ui.vertical(|ui| {

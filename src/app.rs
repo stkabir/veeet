@@ -822,6 +822,19 @@ impl VeeetApp {
                 self.select_preset(&id, true);
                 self.shuffle.restart();
             }
+            MenuAction::SelectPresetVariant { engine, variant } => {
+                // Igual que elegir una escena, pero además fija la variante
+                // del motor (forma de Esfera, modo de Plenóptico).
+                self.config.shuffle.enabled = false;
+                let id = crate::preset::builtin_id(engine);
+                self.select_preset(&id, true);
+                match engine {
+                    VisualPreset::Sphere => self.config.visual.sphere_mode = variant,
+                    VisualPreset::Plenoptic => self.config.visual.plen_mode = variant,
+                    _ => {}
+                }
+                self.shuffle.restart();
+            }
             MenuAction::ShuffleNext => self.shuffle.skip(),
             MenuAction::CheckUpdate => {
                 self.update_notified = false;
