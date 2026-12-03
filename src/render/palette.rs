@@ -23,7 +23,7 @@ impl Palette {
     }
 }
 
-/// Paleta base de Vizz Wavy Form #3: cian en los extremos, verde/lima,
+/// Paleta base de Onda (Vizz Wavy Form Variant #3): cian en los extremos, verde/lima,
 /// amarillo, coral, rosa/rojo y vuelta al cian.
 const VIZZ3: &[(f32, [f32; 3])] = &[
     (0.00, [0.02, 0.62, 0.96]),

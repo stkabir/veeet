@@ -3,12 +3,12 @@
 Visualizador de audio reactivo para Windows, escrito en Rust. Captura con WASAPI
 el audio de la app que esté sonando (Spotify, el navegador…) y dibuja quince
 presets sobre wgpu, con el bloom real de
-UnrealBloomPass: **Wavy Form Variant #3**, **Anillo**, **Partículas**
+UnrealBloomPass: **Onda**, **Anillo**, **Partículas**
 y doce recreaciones originales estilo Windows Media Player.
 
 **Versión 0.9.2** · Descarga: [veeet.staytruemx.com](https://veeet.staytruemx.com)
 
-![Veeet · Wavy Form #3](docs/screenshot.png)
+![Veeet · Onda](docs/screenshot.png)
 
 ![Veeet · Anillo](docs/ring.png)
 
@@ -35,7 +35,7 @@ y doce recreaciones originales estilo Windows Media Player.
   [Fuente de audio](#fuente-de-audio)).
 - Analiza el audio en tiempo real con FFT de 2048 muestras.
 - Quince presets visuales:
-  - **Wavy Form #3**: la onda de Vizz, con 2 líneas de 1 px superpuestas, color HSL,
+  - **Onda**: la onda de Vizz (Wavy Form Variant #3), con 2 líneas de 1 px superpuestas, color HSL,
     Grid Tile y bloom exacto.
   - **Anillo**: anillos de onda concéntricos, uno por rango de frecuencia, con estela
     líquida.
@@ -336,7 +336,7 @@ en [`docs/menu-design.md`](docs/menu-design.md). Usa las fuentes
     pestaña abierta.
   - **Deshacer** revierte el último cambio (un arrastre completo de slider cuenta
     como uno; se recuerdan 50). No toca la posición ni el tamaño de la ventana.
-- Acento por preset: cian (Wavy Form #3), ámbar (Anillo), verde (Alquimia), violeta
+- Acento por preset: cian (Onda), ámbar (Anillo), verde (Alquimia), violeta
   (Ambiente), lima (Scope), turquesa (Niagara), coral
   (Windmill), oro (X Marca), rosa (Partículas), naranja (Corona),
   lima Spikes (Espigas), azul (Esfera), violeta eléctrico (Gravedad), celeste
