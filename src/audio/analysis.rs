@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use realfft::num_complex::Complex32;
 use realfft::{RealFftPlanner, RealToComplex};
@@ -11,7 +10,8 @@ const FFT_SIZE: usize = 2048;
 const BINS: usize = FFT_SIZE / 2;
 /// La geometría de Vizz usa `min(frequencyBinCount, 2048)` puntos.
 const POINTS: usize = BINS;
-const HISTORY: usize = 16_384;
+/// Muestras que se guardan: solo se analiza la última ventana.
+const HISTORY: usize = FFT_SIZE;
 pub const BANDS: usize = 64;
 
 /// Valores reales del AnalyserNode que usa Vizz #3.
@@ -42,8 +42,6 @@ const BASS_PEAK_DECAY_DB: f32 = 0.12;
 
 #[derive(Clone, Copy, Debug)]
 pub struct AnalysisSettings {
-    /// Ganancia global aplicada antes de cuantizar a 8 bits.
-    pub gain: f32,
     /// smoothingTimeConstant del espectro (Web Audio).
     pub spectrum_smoothing: f32,
     /// 0 = insensible, 1 = muy sensible.
@@ -57,7 +55,6 @@ pub struct AnalysisSettings {
 impl Default for AnalysisSettings {
     fn default() -> Self {
         Self {
-            gain: 1.0,
             spectrum_smoothing: 0.8,
             beat_sensitivity: 0.5,
             motion_smoothing: 0.95,
@@ -71,13 +68,11 @@ pub struct AnalysisFrame {
     pub waveform: Vec<f32>,
     /// Frecuencia normalizada usada por el color, en 0..1.
     pub spectrum: Vec<f32>,
-    /// Bandas para el HUD y futuros presets.
-    #[allow(dead_code)]
+    /// Bandas del espectro (escala logarítmica, 0..1).
     pub bands: Vec<f32>,
     pub bass: f32,
     pub rms: f32,
     pub peak: f32,
-    #[allow(dead_code)]
     pub level: f32,
     pub beat: bool,
     pub beat_env: f32,
@@ -110,6 +105,8 @@ pub struct Analyzer {
     r2c: Arc<dyn RealToComplex<f32>>,
     window: Vec<f32>,
     fft_scratch: Vec<f32>,
+    /// Memoria de trabajo de la FFT (así no se asigna en cada cuadro).
+    fft_work: Vec<Complex32>,
     fft_output: Vec<Complex32>,
     fft_buf: Vec<f32>,
     magnitudes: Vec<f32>,
@@ -128,7 +125,13 @@ pub struct Analyzer {
     floor_track: f32,
     /// Magnitud en dB de cada bin en el frame anterior (spectral flux).
     prev_bin_db: Vec<f32>,
+    /// Bins de graves y de medios-altos del spectral flux.
+    flux_bins: [(usize, usize); 2],
+    /// Bins de las dos sub-bandas graves del detector A.
+    kick_bins: [(usize, usize); 2],
     flux_history: VecDeque<f32>,
+    /// Copia de `flux_history` para la mediana.
+    flux_sorted: Vec<f32>,
     /// Picos con decaimiento lento de dos sub-bandas graves (detector A,
     /// estilo `beatA` de WMP): bombo puro.
     bass_peak_a: f32,
@@ -142,13 +145,20 @@ pub struct Analyzer {
     level: f32,
     peak_env: f32,
     silent_time: f32,
-    last_beat: Instant,
+    /// Segundos desde el último golpe (reloj por `dt`, no de pared).
+    since_beat: f32,
     beat_env: f32,
     last_dt: f32,
 }
 
 impl Analyzer {
     pub fn new(sample_rate: u32) -> Self {
+        // Una tasa absurda (0 de un decodificador roto) dejaría los rangos
+        // de bins al revés.
+        let sample_rate = sample_rate.max(8_000);
+        let bin = |hz: f32| {
+            ((hz * FFT_SIZE as f32 / sample_rate as f32).round() as usize).clamp(1, BINS - 1)
+        };
         let mut planner = RealFftPlanner::<f32>::new();
         let r2c = planner.plan_fft_forward(FFT_SIZE);
         let window = (0..FFT_SIZE)
@@ -168,9 +178,6 @@ impl Analyzer {
             let t1 = (i + 1) as f32 / BANDS as f32;
             let f0 = f_min * (f_max / f_min).powf(t0);
             let f1 = f_min * (f_max / f_min).powf(t1);
-            let bin = |f: f32| {
-                ((f * FFT_SIZE as f32 / sample_rate as f32).round() as usize).clamp(1, BINS - 1)
-            };
             let lo = bin(f0).max(prev_hi);
             let hi = bin(f1).max(lo + 1).min(BINS);
             prev_hi = hi;
@@ -186,6 +193,7 @@ impl Analyzer {
 
         Self {
             sample_rate: sample_rate as f32,
+            fft_work: r2c.make_scratch_vec(),
             r2c,
             window,
             fft_scratch: vec![0.0; FFT_SIZE],
@@ -201,7 +209,10 @@ impl Analyzer {
             sens_init: true,
             floor_track: 0.0,
             prev_bin_db: vec![BAND_DB_FLOOR; BINS],
+            flux_bins: [(bin(30.0), bin(150.0)), (bin(1500.0), bin(5000.0))],
+            kick_bins: [(bin(40.0), bin(70.0)), (bin(70.0), bin(110.0))],
             flux_history: VecDeque::with_capacity(FLUX_HISTORY + 1),
+            flux_sorted: Vec::with_capacity(FLUX_HISTORY),
             bass_peak_a: -60.0,
             bass_peak_b: -60.0,
             history: VecDeque::with_capacity(HISTORY),
@@ -213,7 +224,7 @@ impl Analyzer {
             level: 0.0,
             peak_env: 0.0,
             silent_time: 1.0,
-            last_beat: Instant::now() - Duration::from_secs(1),
+            since_beat: 1.0,
             beat_env: 0.0,
             last_dt: 1.0 / 60.0,
         }
@@ -293,24 +304,16 @@ impl Analyzer {
     /// Spectral flux positivo (dB por bin) de graves (bombo, 30–150 Hz) y
     /// medios-altos (caja/palmas, 1.5–5 kHz). Actualiza la magnitud previa.
     fn spectral_flux(&mut self) -> f32 {
-        let bin = |hz: f32| {
-            ((hz * FFT_SIZE as f32 / self.sample_rate).round() as usize).clamp(1, BINS - 1)
-        };
-        let (low_lo, low_hi) = (bin(30.0), bin(150.0));
-        let (mid_lo, mid_hi) = (bin(1500.0), bin(5000.0));
-        let mut low = 0.0f32;
-        let mut mid = 0.0f32;
-        for (i, prev) in self.prev_bin_db.iter_mut().enumerate() {
-            let db = (20.0 * (self.magnitudes[i] + 1e-9).log10()).max(BAND_DB_FLOOR);
-            let rise = (db - *prev).max(0.0);
-            if (low_lo..low_hi).contains(&i) {
-                low += rise;
-            } else if (mid_lo..mid_hi).contains(&i) {
-                mid += rise;
+        let [low, mid] = self.flux_bins.map(|(lo, hi)| {
+            let mut rise = 0.0f32;
+            for i in lo..hi {
+                let db = (20.0 * (self.magnitudes[i] + 1e-9).log10()).max(BAND_DB_FLOOR);
+                rise += (db - self.prev_bin_db[i]).max(0.0);
+                self.prev_bin_db[i] = db;
             }
-            *prev = db;
-        }
-        low / (low_hi - low_lo).max(1) as f32 + 0.6 * mid / (mid_hi - mid_lo).max(1) as f32
+            rise / (hi - lo).max(1) as f32
+        });
+        low + 0.6 * mid
     }
 
     /// Detector A (estilo `beatA` de WMP): dos sub-bandas graves angostas
@@ -319,18 +322,10 @@ impl Analyzer {
     /// resto de la mezcla. Los picos bajan muy despacio, así que solo un
     /// golpe más fuerte que lo anterior vuelve a dispararlo.
     fn beat_a(&mut self, silent: bool) -> bool {
-        let bin = |hz: f32| {
-            ((hz * FFT_SIZE as f32 / self.sample_rate).round() as usize).clamp(1, BINS - 1)
-        };
-        let (a_lo, a_hi) = (bin(40.0), bin(70.0));
-        let (b_lo, b_hi) = (bin(70.0), bin(110.0));
-        let band_db = |mags: &[f32], lo: usize, hi: usize| -> f32 {
-            let n = (hi - lo).max(1) as f32;
-            let mean = mags[lo..hi].iter().sum::<f32>() / n;
+        let [a, b] = self.kick_bins.map(|(lo, hi)| {
+            let mean = self.magnitudes[lo..hi].iter().sum::<f32>() / (hi - lo).max(1) as f32;
             20.0 * (mean + 1e-9).log10()
-        };
-        let a = band_db(&self.magnitudes, a_lo, a_hi);
-        let b = band_db(&self.magnitudes, b_lo, b_hi);
+        });
         // Decaimiento lento de los picos, por frame a 60 fps.
         let decay = BASS_PEAK_DECAY_DB * (self.dt_frames());
         self.bass_peak_a = (self.bass_peak_a - decay).max(a).max(-75.0);
@@ -355,6 +350,8 @@ impl Analyzer {
 
     pub fn analyze(&mut self, dt: f32, settings: &AnalysisSettings) -> AnalysisFrame {
         let dt = dt.clamp(0.001, 0.1);
+        self.last_dt = dt;
+        self.since_beat += dt;
 
         // Ventana de FFT: las últimas 2048 muestras, con relleno de ceros.
         let available = self.history.len().min(FFT_SIZE);
@@ -394,15 +391,11 @@ impl Analyzer {
 
         if self
             .r2c
-            .process(&mut self.fft_scratch, &mut self.fft_output)
+            .process_with_scratch(&mut self.fft_scratch, &mut self.fft_output, &mut self.fft_work)
             .is_ok()
         {
             let norm = 1.0 / FFT_SIZE as f32;
-            for (mag, bin) in self
-                .magnitudes
-                .iter_mut()
-                .zip(self.fft_output.iter().take(BINS))
-            {
+            for (mag, bin) in self.magnitudes.iter_mut().zip(self.fft_output.iter().take(BINS)) {
                 *mag = bin.norm() * norm;
             }
         } else {
@@ -430,12 +423,12 @@ impl Analyzer {
 
         // Onda de Vizz: últimas 1024 muestras cuantizadas a 8 bits,
         // suavizadas con la misma exponencial normalizada a 120 Hz.
-        let smoothing = settings.motion_smoothing.clamp(0.0, 1.0);
+        // En 1.0 la onda quedaría congelada.
+        let smoothing = settings.motion_smoothing.clamp(0.0, 0.999);
         let k = 1.0 - smoothing.powf(dt * SMOOTH_RATE);
-        let gain = settings.gain.max(0.0);
         let first = FFT_SIZE - POINTS;
         for i in 0..POINTS {
-            let sample = (self.fft_buf[first + i] * gain).clamp(-1.0, 1.0);
+            let sample = self.fft_buf[first + i].clamp(-1.0, 1.0);
             let byte = (((sample * 0.5 + 0.5) * 255.0).round()).clamp(0.0, 255.0);
             let target = (byte / 128.0 - 1.0) * 0.7;
             self.wave_smooth[i] += (target - self.wave_smooth[i]) * k;
@@ -452,11 +445,7 @@ impl Analyzer {
             self.magnitudes[bass_lo..bass_hi].iter().sum::<f32>() / (bass_hi - bass_lo) as f32;
         let bass_db = 20.0 * (bass_avg + 1e-9).log10();
         let bass_raw = ((bass_db + 60.0) / 60.0).clamp(0.0, 1.0);
-        let bass_rate = if bass_raw > self.bass_smooth {
-            40.0
-        } else {
-            8.0
-        };
+        let bass_rate = if bass_raw > self.bass_smooth { 40.0 } else { 8.0 };
         self.bass_smooth += (bass_raw - self.bass_smooth) * (1.0 - (-bass_rate * dt).exp());
 
         if self.flux_history.len() >= FLUX_HISTORY {
@@ -466,23 +455,17 @@ impl Analyzer {
         let n = self.flux_history.len() as f32;
         // Mediana en vez de media: el flux está sesgado hacia arriba (los
         // golpes lo inflan) y la mediana no se deja arrastrar por ellos.
-        let mut sorted: Vec<f32> = self.flux_history.iter().copied().collect();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let median = sorted[sorted.len() / 2];
+        self.flux_sorted.clear();
+        self.flux_sorted.extend(&self.flux_history);
+        let mid = self.flux_sorted.len() / 2;
+        let median = *self.flux_sorted.select_nth_unstable_by(mid, f32::total_cmp).1;
         let avg = self.flux_history.iter().sum::<f32>() / n;
-        let var = self
-            .flux_history
-            .iter()
-            .map(|v| (v - avg) * (v - avg))
-            .sum::<f32>()
-            / n;
+        let var = self.flux_history.iter().map(|v| (v - avg) * (v - avg)).sum::<f32>() / n;
         let dev = var.sqrt();
         let sensitivity = settings.beat_sensitivity.clamp(0.0, 1.0);
         // Con la mediana como base, la desviación pesa un poco más y el piso
         // sube, para conservar el carácter del umbral anterior.
         let threshold = median + dev * (1.9 - sensitivity * 1.1) + 0.35;
-        let now = Instant::now();
-        let since_last = now.duration_since(self.last_beat);
         // Detector B: flux sobre el umbral. El refractario corto (110 ms) se
         // aplica siempre; entre 110 y 250 ms solo pasan golpes que superan el
         // umbral con claridad, así un doble golpe rápido no se pierde del todo.
@@ -491,25 +474,21 @@ impl Analyzer {
         let detector_a = self.beat_a(silent);
         let beat = !silent
             && (flux_beat || detector_a)
-            && (since_last > Duration::from_millis(250)
-                || (since_last > Duration::from_millis(110) && strong));
+            && (self.since_beat > 0.25 || (self.since_beat > 0.11 && strong));
         // Fuerza del golpe: cuánto superó el umbral, más el aporte del
         // detector de bombo.
         let over = ((flux - threshold).max(0.0) / (threshold.abs() + 0.5)).clamp(0.0, 1.0);
         let strength = if beat {
-            ((over * 1.4).clamp(0.0, 1.0))
-                .max(if detector_a { 0.55 } else { 0.0 })
-                .max(0.3)
+            ((over * 1.4).clamp(0.0, 1.0)).max(if detector_a { 0.55 } else { 0.0 }).max(0.3)
         } else {
             0.0
         };
         if beat {
-            self.last_beat = now;
+            self.since_beat = 0.0;
             self.beat_env = strength.max(0.5);
         } else {
             self.beat_env *= (-dt * 5.5).exp();
         }
-        self.last_dt = dt;
 
         self.level += (self.rms_smooth * 4.0 - self.level) * (1.0 - (-dt * 10.0).exp());
 
@@ -526,5 +505,69 @@ impl Analyzer {
             beat_strength: strength,
             silent: self.silent_time > 0.35,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: u32 = 48_000;
+    const DT: f32 = 1.0 / 60.0;
+
+    /// Analiza `secs` segundos de `signal(t)` a 60 cuadros por segundo.
+    fn run(secs: f32, signal: impl Fn(f64) -> f32) -> Vec<AnalysisFrame> {
+        let mut analyzer = Analyzer::new(RATE);
+        let settings = AnalysisSettings::default();
+        let per_frame = (RATE as f32 * DT) as usize;
+        let mut n = 0u64;
+        (0..(secs / DT) as usize)
+            .map(|_| {
+                let samples: Vec<f32> = (0..per_frame)
+                    .map(|_| {
+                        n += 1;
+                        signal(n as f64 / RATE as f64)
+                    })
+                    .collect();
+                analyzer.push_samples(&samples);
+                analyzer.analyze(DT, &settings)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn silence_is_silent() {
+        let frames = run(2.0, |_| 0.0);
+        assert!(frames.iter().skip(60).all(|f| f.silent && !f.beat));
+    }
+
+    #[test]
+    fn tone_lights_its_band() {
+        let frames = run(2.0, |t| 0.3 * (std::f64::consts::TAU * 1000.0 * t).sin() as f32);
+        let bands = &frames.last().unwrap().bands;
+        let loudest = (0..bands.len()).max_by(|&a, &b| bands[a].total_cmp(&bands[b])).unwrap();
+        // Bandas logarítmicas de 30 Hz a 16 kHz: 1 kHz cae cerca de la 36.
+        let expected =
+            ((1000.0f32 / 30.0).ln() / (16_000.0f32 / 30.0).ln() * BANDS as f32) as usize;
+        assert!(loudest.abs_diff(expected) <= 2, "banda {loudest}, esperada ~{expected}");
+        assert!(!frames.last().unwrap().silent);
+    }
+
+    #[test]
+    fn kicks_are_beats() {
+        // Un bombo de 52 Hz cada medio segundo durante 4 s: 8 golpes.
+        let frames = run(4.0, |t| {
+            let phase = t % 0.5;
+            ((-phase * 18.0).exp() * (std::f64::consts::TAU * 52.0 * t).sin() * 0.85) as f32
+        });
+        let beats = frames.iter().filter(|f| f.beat).count();
+        assert!((5..=10).contains(&beats), "{beats} golpes");
+    }
+
+    #[test]
+    fn zero_sample_rate_does_not_panic() {
+        let mut analyzer = Analyzer::new(0);
+        analyzer.push_samples(&[0.5; 512]);
+        analyzer.analyze(DT, &AnalysisSettings::default());
     }
 }

@@ -24,10 +24,7 @@ impl Hotkeys {
             Ok(manager) => manager,
             Err(err) => {
                 log::error!("No se pudieron registrar hotkeys globales: {err}");
-                return Self {
-                    _manager: None,
-                    bindings: Vec::new(),
-                };
+                return Self { _manager: None, bindings: Vec::new() };
             }
         };
 
@@ -35,10 +32,7 @@ impl Hotkeys {
         let entries = [
             (cfg.toggle_visible.as_str(), HotkeyAction::ToggleVisible),
             (cfg.cycle_mode.as_str(), HotkeyAction::CycleMode),
-            (
-                cfg.toggle_click_through.as_str(),
-                HotkeyAction::ToggleClickThrough,
-            ),
+            (cfg.toggle_click_through.as_str(), HotkeyAction::ToggleClickThrough),
             (cfg.toggle_debug.as_str(), HotkeyAction::ToggleDebug),
             (cfg.toggle_menu.as_str(), HotkeyAction::ToggleMenu),
             (cfg.quit.as_str(), HotkeyAction::Quit),
@@ -59,10 +53,7 @@ impl Hotkeys {
             }
         }
 
-        Self {
-            _manager: Some(manager),
-            bindings,
-        }
+        Self { _manager: Some(manager), bindings }
     }
 
     pub fn poll(&self) -> Vec<HotkeyAction> {

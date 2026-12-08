@@ -22,10 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let desired = WaveFormat::new(32, 32, SampleType::Float, 48_000, 2, None);
-    let mode = StreamMode::EventsShared {
-        autoconvert: true,
-        buffer_duration_hns: 200_000,
-    };
+    let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 200_000 };
     client.initialize_client(&desired, Direction::Capture, mode, None)?;
     println!("cliente inicializado");
 
@@ -58,9 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             packets += 1;
             total_frames += read as usize;
             for frame in 0..read as usize {
-                peak = peak
-                    .max(buffer[frame * 2].abs())
-                    .max(buffer[frame * 2 + 1].abs());
+                peak = peak.max(buffer[frame * 2].abs()).max(buffer[frame * 2 + 1].abs());
             }
             if packets <= 3 {
                 println!("paquete: {read} frames, silent={}", info.flags.silent);

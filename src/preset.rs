@@ -10,6 +10,10 @@
 //! - `market\<id>.toml`: presets importados de otros (el "marketplace"
 //!   local). Son de solo lectura: para editarlos se duplican.
 //!
+//! Cada preset editable puede tener además un borrador (`<archivo>.draft`):
+//! lo que el usuario está moviendo y aún no guardó. El `.toml` solo cambia
+//! al guardar, así siempre se puede volver a lo guardado o a fábrica.
+//!
 //! Los presets son solo datos: todo lo que se lee de disco pasa por
 //! [`Preset::sanitize`], que limita textos y valores.
 
@@ -19,7 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{AudioCfg, Config, VisualCfg, VisualPreset};
+use crate::visual::{VisualCfg, VisualPreset};
 
 /// Tamaño máximo de un archivo de preset.
 pub const MAX_FILE_BYTES: u64 = 64 * 1024;
@@ -32,6 +36,8 @@ const MAX_TAG: usize = 24;
 const MAX_ID: usize = 64;
 /// Espera tras el último cambio antes de escribir el preset activo.
 const SAVE_DELAY: Duration = Duration::from_secs(1);
+/// Espera extra antes de reintentar una escritura que falló.
+const RETRY_DELAY: Duration = Duration::from_secs(5);
 const BUILTIN_PREFIX: &str = "builtin-";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -90,10 +96,7 @@ impl Preset {
 }
 
 fn truncate(text: &str, max: usize) -> String {
-    text.chars()
-        .filter(|c| !c.is_control() || *c == '\n')
-        .take(max)
-        .collect()
+    text.chars().filter(|c| !c.is_control() || *c == '\n').take(max).collect()
 }
 
 /// Id seguro para usar como nombre de archivo: `[a-z0-9_-]`.
@@ -109,28 +112,16 @@ pub fn sanitize_id(raw: &str) -> String {
             break;
         }
     }
-    id.trim_matches('-').to_string()
-}
-
-/// Nombre visible de cada preset de fábrica.
-pub fn builtin_name(engine: VisualPreset) -> &'static str {
-    match engine {
-        VisualPreset::WavyForm3 => "Onda",
-        VisualPreset::WaveRing => "Anillo",
-        VisualPreset::Alchemy => "Alquimia",
-        VisualPreset::Ambience => "Ambiente",
-        VisualPreset::Scope => "Trazo",
-        VisualPreset::Niagara => "Niagara",
-        VisualPreset::Windmill => "Molino",
-        VisualPreset::XMarks => "X Marca",
-        VisualPreset::Particles => "Partículas",
-        VisualPreset::Corona => "Corona",
-        VisualPreset::Spikes => "Espigas",
-        VisualPreset::Sphere => "Esfera",
-        VisualPreset::Gravity => "Gravedad",
-        VisualPreset::Plenoptic => "Plenóptico",
-        VisualPreset::Attractor => "Atractor",
+    let mut id = id.trim_matches('-').to_string();
+    // Nombres de dispositivo de Windows: `con.toml` no es un archivo.
+    let reserved = matches!(id.as_str(), "con" | "prn" | "aux" | "nul")
+        || (id.len() == 4
+            && (id.starts_with("com") || id.starts_with("lpt"))
+            && id.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        id.push_str("-1");
     }
+    id
 }
 
 pub fn builtin_id(engine: VisualPreset) -> String {
@@ -140,27 +131,24 @@ pub fn builtin_id(engine: VisualPreset) -> String {
 fn builtin_preset(engine: VisualPreset, params: VisualCfg) -> Preset {
     Preset {
         id: builtin_id(engine),
-        name: builtin_name(engine).to_string(),
+        name: engine.name().to_string(),
         author: "Veeet".to_string(),
         params,
         ..Preset::default()
     }
 }
 
-/// Ajustes de un motor a partir de la sección `[visual]` vieja, que era una
-/// sola para todos. Grid Tile se encendía solo para la onda al elegir
-/// preset, así que solo el motor activo conserva el valor guardado.
-pub fn migrate_legacy(legacy: &VisualCfg, audio: &AudioCfg, engine: VisualPreset) -> VisualCfg {
-    let mut params = legacy.clone();
-    params.preset = engine;
-    if engine != legacy.preset {
-        params.grid_tile = engine == VisualPreset::WavyForm3;
-    }
-    params.gain = audio.gain;
-    params.spectrum_smoothing = audio.spectrum_smoothing;
-    params.beat_sensitivity = audio.beat_sensitivity;
-    params.clamp();
-    params
+/// Carpeta de datos de Veeet (`%APPDATA%\veeet`).
+pub fn data_dir() -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("veeet")
+}
+
+/// Carpeta de los presets (`%APPDATA%\veeet\presets`).
+pub fn presets_dir() -> PathBuf {
+    data_dir().join("presets")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,12 +171,106 @@ impl Origin {
     }
 }
 
+/// En qué punto está una escena respecto de fábrica y de lo guardado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneState {
+    /// Lo guardado son los valores de fábrica y no hay cambios.
+    Original,
+    /// Hay una versión propia guardada y no hay cambios.
+    Saved,
+    /// Hay cambios sin guardar (borrador).
+    Edited,
+}
+
+#[derive(Clone, Debug)]
 pub struct Entry {
     pub preset: Preset,
     pub origin: Origin,
+    /// Archivo del preset. Se escribe y se borra este, aunque su nombre no
+    /// coincida con el id.
+    file: PathBuf,
+    /// Cambios sin guardar. `None`: coincide con `preset.params`.
+    draft: Option<VisualCfg>,
 }
 
 impl Entry {
+    fn new(preset: Preset, origin: Origin, file: PathBuf) -> Self {
+        Self { preset, origin, file, draft: None }
+    }
+
+    /// Ajustes en uso: el borrador si lo hay; si no, lo guardado.
+    pub fn params(&self) -> &VisualCfg {
+        self.draft.as_ref().unwrap_or(&self.preset.params)
+    }
+
+    pub fn has_draft(&self) -> bool {
+        self.draft.is_some()
+    }
+
+    pub fn state(&self) -> SceneState {
+        if self.draft.is_some() {
+            SceneState::Edited
+        } else if self.preset.params == VisualCfg::defaults_for(self.preset.engine()) {
+            SceneState::Original
+        } else {
+            SceneState::Saved
+        }
+    }
+
+    fn draft_file(&self) -> PathBuf {
+        self.file.with_extension("draft")
+    }
+
+    /// Lee el borrador de disco, si hay uno válido y distinto de lo guardado.
+    fn load_draft(&mut self) {
+        let path = self.draft_file();
+        if !self.params_editable() || !path.exists() {
+            return;
+        }
+        match read_preset(&path) {
+            Ok(p) => {
+                let params = VisualCfg { preset: self.preset.engine(), ..p.params };
+                if params != self.preset.params {
+                    self.draft = Some(params);
+                }
+            }
+            Err(err) => log::warn!("Borrador inválido ({}): {err:#}", path.display()),
+        }
+    }
+
+    /// Escribe (o borra, si no hay) el borrador.
+    fn write_draft(&self) -> Result<()> {
+        let path = self.draft_file();
+        match &self.draft {
+            Some(params) if self.params_editable() => {
+                write_preset(&path, &Preset { params: params.clone(), ..self.preset.clone() })
+            }
+            _ => remove_if_exists(&path),
+        }
+    }
+
+    /// Escribe lo guardado. Un preset de fábrica sin cambios no deja archivo.
+    fn write_saved(&self) -> Result<()> {
+        match self.origin {
+            Origin::Builtin
+                if self.preset.params == VisualCfg::defaults_for(self.preset.engine()) =>
+            {
+                remove_if_exists(&self.file)
+            }
+            Origin::Builtin | Origin::User => write_preset(&self.file, &self.preset),
+            Origin::Market => Ok(()),
+        }
+    }
+
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// PNG de la miniatura, junto al archivo (puede no existir).
+    pub fn thumbnail(&self) -> PathBuf {
+        self.file.with_extension("png")
+    }
+
     pub fn params_editable(&self) -> bool {
         self.origin != Origin::Market
     }
@@ -201,6 +283,78 @@ impl Entry {
     pub fn removable(&self) -> bool {
         self.origin != Origin::Builtin
     }
+}
+
+/// Todos los presets de `root` en el orden de la galería (fábrica, usuario,
+/// importados). Solo lee: no escribe nada.
+pub fn list(root: &Path) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = VisualPreset::all()
+        .into_iter()
+        .map(|engine| {
+            let file = root.join(Origin::Builtin.dir()).join(format!("{}.toml", engine.key()));
+            // El archivo de antes de partir el motor: lo hereda el motor de su
+            // variante, mientras no tenga el suyo.
+            let legacy = (!file.exists())
+                .then(|| legacy_file(engine))
+                .flatten()
+                .and_then(|name| read_preset(&file.with_file_name(name)).ok())
+                .filter(|p| p.engine() == engine);
+            let params = match legacy.map_or_else(|| read_preset(&file), Ok) {
+                Ok(preset) => VisualCfg { preset: engine, ..preset.params },
+                Err(err) => {
+                    if file.exists() {
+                        log::warn!("Preset inválido ({}): {err:#}", file.display());
+                    }
+                    VisualCfg::defaults_for(engine)
+                }
+            };
+            Entry::new(builtin_preset(engine, params), Origin::Builtin, file)
+        })
+        .collect();
+    for origin in [Origin::User, Origin::Market] {
+        let found = read_origin(root, origin, &entries);
+        entries.extend(found);
+    }
+    for entry in &mut entries {
+        entry.load_draft();
+    }
+    entries
+}
+
+/// Presets de la carpeta de `origin`, ordenados por nombre. Descarta ids
+/// vacíos, de fábrica o ya presentes en `taken`.
+fn read_origin(root: &Path, origin: Origin, taken: &[Entry]) -> Vec<Entry> {
+    let mut found: Vec<Entry> = Vec::new();
+    let Ok(read) = std::fs::read_dir(root.join(origin.dir())) else {
+        return found;
+    };
+    for item in read.flatten() {
+        let file = item.path();
+        if file.extension().and_then(|e| e.to_str()) != Some("toml") {
+            continue;
+        }
+        let mut preset = match read_preset(&file) {
+            Ok(preset) => preset,
+            Err(err) => {
+                log::warn!("Preset inválido ({}): {err:#}", file.display());
+                continue;
+            }
+        };
+        if preset.id.is_empty() {
+            preset.id = file_id(&file);
+        }
+        let id = preset.id.as_str();
+        if id.is_empty()
+            || id.starts_with(BUILTIN_PREFIX)
+            || taken.iter().chain(&found).any(|e| e.preset.id == id)
+        {
+            log::warn!("Preset con id repetido o inválido: {}", file.display());
+            continue;
+        }
+        found.push(Entry::new(preset, origin, file));
+    }
+    found.sort_by_cached_key(|e| e.preset.name.to_lowercase());
+    found
 }
 
 /// Resultado de importar un archivo.
@@ -221,126 +375,36 @@ impl ImportOutcome {
     }
 }
 
+/// Galería editable: los presets y cuál está activo. Los cambios del activo
+/// se escriben a disco poco después del último cambio.
 pub struct PresetStore {
     root: PathBuf,
     entries: Vec<Entry>,
     active: usize,
-    /// El preset activo cambió y falta escribirlo.
+    /// El preset activo cambió y falta escribirlo (desde este instante).
     dirty_since: Option<Instant>,
+    /// Lo guardado (no solo el borrador) del activo cambió: nombre, autor…
+    saved_dirty: bool,
 }
 
 impl PresetStore {
-    /// Carga los presets de `%APPDATA%\veeet\presets`, migra una config
-    /// vieja y deja en `config.visual` los ajustes del preset activo.
-    pub fn load(config: &mut Config) -> Self {
-        Self::open(Config::dir().join("presets"), config)
+    /// Abre la galería de `root` con `active_id` activo (o el primero).
+    pub fn open(root: PathBuf, active_id: &str) -> Self {
+        let entries = list(&root);
+        let active_id = current_id(active_id);
+        let active = entries.iter().position(|e| e.preset.id == active_id).unwrap_or(0);
+        Self { root, entries, active, dirty_since: None, saved_dirty: false }
     }
 
-    pub fn open(root: PathBuf, config: &mut Config) -> Self {
-        let builtin_dir = root.join(Origin::Builtin.dir());
-        let legacy = config.legacy_visual.take();
-        let mut entries = Vec::new();
-        for engine in VisualPreset::all() {
-            let path = builtin_dir.join(format!("{}.toml", engine.key()));
-            let params = match read_preset(&path) {
-                Ok(mut preset) => {
-                    preset.params.preset = engine;
-                    preset.params
-                }
-                Err(_) if !path.exists() => match &legacy {
-                    // Primera vez con presets por archivo: la config vieja
-                    // pasa a los presets de fábrica.
-                    Some(legacy) => {
-                        let params = migrate_legacy(legacy, &config.audio, engine);
-                        if params != VisualCfg::defaults_for(engine) {
-                            let preset = builtin_preset(engine, params.clone());
-                            if let Err(err) = write_preset(&path, &preset) {
-                                log::warn!("No se pudo migrar {}: {err:#}", path.display());
-                            }
-                        }
-                        params
-                    }
-                    None => VisualCfg::defaults_for(engine),
-                },
-                Err(err) => {
-                    log::warn!("Preset inválido ({}): {err:#}", path.display());
-                    VisualCfg::defaults_for(engine)
-                }
-            };
-            entries.push(Entry {
-                preset: builtin_preset(engine, params),
-                origin: Origin::Builtin,
-            });
-        }
-        if let Some(legacy) = &legacy
-            && config.active_preset.is_empty()
-        {
-            config.active_preset = builtin_id(legacy.preset);
-        }
-
-        let mut store = Self {
-            root,
-            entries,
-            active: 0,
-            dirty_since: None,
-        };
-        store.scan(Origin::User);
-        store.scan(Origin::Market);
-        store.active = store.find(&config.active_preset).unwrap_or(0);
-        config.active_preset = store.active_id().to_string();
-        config.visual = store.active_params().clone();
-        store
-    }
-
-    /// Relee la carpeta de `origin` (los presets nuevos que haya dejado el
-    /// usuario a mano). Conserva el preset activo si sigue existiendo.
-    pub fn scan(&mut self, origin: Origin) {
+    /// Relee los importados (los que el usuario haya dejado a mano en la
+    /// carpeta). Conserva el preset activo si sigue existiendo.
+    pub fn rescan_market(&mut self) {
         self.flush();
-        let active_id = self.entries.get(self.active).map(|e| e.preset.id.clone());
-        self.entries.retain(|e| e.origin != origin);
-        let dir = self.root.join(origin.dir());
-        let mut found: Vec<Preset> = Vec::new();
-        if let Ok(read) = std::fs::read_dir(&dir) {
-            for item in read.flatten() {
-                let path = item.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("toml") {
-                    continue;
-                }
-                match read_preset(&path) {
-                    Ok(mut preset) => {
-                        if preset.id.is_empty() {
-                            preset.id = file_id(&path);
-                        }
-                        if preset.id.is_empty()
-                            || preset.id.starts_with(BUILTIN_PREFIX)
-                            || self.find(&preset.id).is_some()
-                            || found.iter().any(|p| p.id == preset.id)
-                        {
-                            log::warn!("Preset con id repetido o inválido: {}", path.display());
-                            continue;
-                        }
-                        found.push(preset);
-                    }
-                    Err(err) => log::warn!("Preset inválido ({}): {err:#}", path.display()),
-                }
-            }
-        }
-        found.sort_by_key(|p| p.name.to_lowercase());
-        // Orden fijo: fábrica, usuario, importados.
-        let insert_at = match origin {
-            Origin::Builtin => 0,
-            Origin::User => self
-                .entries
-                .iter()
-                .position(|e| e.origin == Origin::Market)
-                .unwrap_or(self.entries.len()),
-            Origin::Market => self.entries.len(),
-        };
-        self.entries.splice(
-            insert_at..insert_at,
-            found.into_iter().map(|preset| Entry { preset, origin }),
-        );
-        self.active = active_id.and_then(|id| self.find(&id)).unwrap_or(0);
+        let active_id = self.active_id().to_string();
+        self.entries.retain(|e| e.origin != Origin::Market);
+        let found = read_origin(&self.root, Origin::Market, &self.entries);
+        self.entries.extend(found);
+        self.active = self.find(&active_id).unwrap_or(0);
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -359,8 +423,18 @@ impl PresetStore {
         &self.active().preset.id
     }
 
+    /// Ajustes en uso del activo: su borrador o lo guardado.
     pub fn active_params(&self) -> &VisualCfg {
+        self.active().params()
+    }
+
+    /// Lo guardado del activo, sin el borrador.
+    pub fn saved_params(&self) -> &VisualCfg {
         &self.active().preset.params
+    }
+
+    pub fn scene_state(&self) -> SceneState {
+        self.active().state()
     }
 
     pub fn find(&self, id: &str) -> Option<usize> {
@@ -371,17 +445,62 @@ impl PresetStore {
         self.root.join(Origin::Market.dir())
     }
 
-    /// Copia la copia de trabajo al preset activo. Llamar cada frame.
+    /// Lleva la copia de trabajo al borrador del activo (lo guardado no se
+    /// toca). Llamar cada frame.
     pub fn sync_params(&mut self, params: &VisualCfg) {
         let entry = &mut self.entries[self.active];
-        if !entry.params_editable() || entry.preset.params == *params {
+        if !entry.params_editable() {
             return;
         }
-        let engine = entry.preset.params.preset;
-        entry.preset.params = params.clone();
         // El motor es parte de la identidad del preset.
-        entry.preset.params.preset = engine;
+        let params = VisualCfg { preset: entry.preset.engine(), ..params.clone() };
+        let draft = (params != entry.preset.params).then_some(params);
+        if entry.draft != draft {
+            entry.draft = draft;
+            self.dirty_since = Some(Instant::now());
+        }
+    }
+
+    /// Guarda el borrador del activo como su versión guardada.
+    pub fn save_active(&mut self) -> bool {
+        let entry = &mut self.entries[self.active];
+        if !entry.params_editable() {
+            return false;
+        }
+        if let Some(params) = entry.draft.take() {
+            entry.preset.params = params;
+        }
         self.mark_dirty();
+        self.flush();
+        true
+    }
+
+    /// Tira el borrador del activo y devuelve lo guardado.
+    pub fn discard_active(&mut self) -> VisualCfg {
+        self.entries[self.active].draft = None;
+        self.dirty_since = Some(Instant::now());
+        self.flush();
+        self.saved_params().clone()
+    }
+
+    /// Crea un preset propio con los ajustes en uso del activo y devuelve su
+    /// id. El activo vuelve a lo guardado: sus cambios se van al nuevo.
+    pub fn save_as_new(&mut self) -> String {
+        let entry = &mut self.entries[self.active];
+        let source = &entry.preset;
+        let preset = Preset {
+            id: String::new(),
+            name: truncate(&format!("{} (mi versión)", source.name), MAX_NAME),
+            author: default_author(),
+            version: 1,
+            params: entry.params().clone(),
+            ..source.clone()
+        };
+        if entry.params_editable() {
+            entry.draft = None;
+            self.dirty_since = Some(Instant::now());
+        }
+        self.add_user(preset)
     }
 
     /// Nombre, autor y demás del preset activo, si es del usuario. Tras
@@ -391,8 +510,16 @@ impl PresetStore {
         entry.meta_editable().then_some(&mut entry.preset)
     }
 
+    /// El preset activo tiene cambios que aún no están en disco.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty_since.is_some()
+    }
+
+    /// Lo guardado del activo cambió (nombre, autor…): se escribe en un
+    /// momento.
     pub fn mark_dirty(&mut self) {
-        self.dirty_since.get_or_insert_with(Instant::now);
+        self.saved_dirty = true;
+        self.dirty_since = Some(Instant::now());
     }
 
     /// Escribe el preset activo si lleva un rato sin cambios.
@@ -402,29 +529,21 @@ impl PresetStore {
         }
     }
 
-    /// Escribe ya el preset activo si tiene cambios.
+    /// Escribe ya el preset activo si tiene cambios. Si falla (archivo
+    /// bloqueado, antivirus…), lo reintenta más tarde.
     pub fn flush(&mut self) {
         if self.dirty_since.take().is_none() {
             return;
         }
-        let Some(entry) = self.entries.get(self.active) else {
-            return;
-        };
-        let path = self.path_of(entry);
-        let result = match entry.origin {
-            Origin::Builtin
-                if entry.preset.params == VisualCfg::defaults_for(entry.preset.engine()) =>
-            {
-                match std::fs::remove_file(&path) {
-                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
-                    _ => Ok(()),
-                }
-            }
-            Origin::Builtin | Origin::User => write_preset(&path, &entry.preset),
-            Origin::Market => Ok(()),
-        };
+        let entry = &self.entries[self.active];
+        let saved = if self.saved_dirty { entry.write_saved() } else { Ok(()) };
+        if saved.is_ok() {
+            self.saved_dirty = false;
+        }
+        let result = saved.and_then(|()| entry.write_draft());
         if let Err(err) = result {
-            log::warn!("No se pudo guardar el preset {}: {err:#}", path.display());
+            log::warn!("No se pudo guardar el preset {}: {err:#}", entry.file.display());
+            self.dirty_since = Some(Instant::now() + RETRY_DELAY);
         }
     }
 
@@ -438,7 +557,7 @@ impl PresetStore {
 
     /// Crea un preset del usuario con los valores de fábrica de `engine`.
     pub fn create(&mut self, engine: VisualPreset) -> String {
-        let name = format!("Mi {}", builtin_name(engine).to_lowercase());
+        let name = format!("Mi {}", engine.name().to_lowercase());
         let preset = Preset {
             name,
             author: default_author(),
@@ -451,8 +570,10 @@ impl PresetStore {
     /// Copia editable del preset `index`.
     pub fn duplicate(&mut self, index: usize) -> Option<String> {
         self.flush();
-        let source = &self.entries.get(index)?.preset;
+        let entry = self.entries.get(index)?;
+        let source = &entry.preset;
         let preset = Preset {
+            params: entry.params().clone(),
             name: truncate(&format!("{} (copia)", source.name), MAX_NAME),
             author: if source.author.is_empty() || source.author == "Veeet" {
                 default_author()
@@ -466,23 +587,20 @@ impl PresetStore {
     }
 
     fn add_user(&mut self, mut preset: Preset) -> String {
+        self.flush();
         preset.id = self.new_id(&preset.name);
         preset.sanitize();
         let id = preset.id.clone();
+        let file = self.file_for(Origin::User, &id);
+        if let Err(err) = write_preset(&file, &preset) {
+            log::warn!("No se pudo guardar el preset nuevo: {err:#}");
+        }
         let at = self
             .entries
             .iter()
             .position(|e| e.origin == Origin::Market)
             .unwrap_or(self.entries.len());
-        let entry = Entry {
-            preset,
-            origin: Origin::User,
-        };
-        if let Err(err) = write_preset(&self.path_of(&entry), &entry.preset) {
-            log::warn!("No se pudo guardar el preset nuevo: {err:#}");
-        }
-        self.flush();
-        self.entries.insert(at, entry);
+        self.entries.insert(at, Entry::new(preset, Origin::User, file));
         if self.active >= at {
             self.active += 1;
         }
@@ -498,21 +616,23 @@ impl PresetStore {
         if !self.entries[index].removable() {
             return false;
         }
-        if index == self.active {
+        let was_active = index == self.active;
+        if was_active {
             self.dirty_since = None;
+            self.saved_dirty = false;
         } else {
             self.flush();
         }
-        let path = self.path_of(&self.entries[index]);
-        if let Err(err) = std::fs::remove_file(&path)
+        let file = &self.entries[index].file;
+        if let Err(err) = std::fs::remove_file(file)
             && err.kind() != std::io::ErrorKind::NotFound
         {
-            log::warn!("No se pudo borrar {}: {err:#}", path.display());
+            log::warn!("No se pudo borrar {}: {err:#}", file.display());
             return false;
         }
-        let engine = self.entries[index].preset.engine();
-        let was_active = index == self.active;
-        self.entries.remove(index);
+        let _ = std::fs::remove_file(self.entries[index].thumbnail());
+        let _ = std::fs::remove_file(self.entries[index].draft_file());
+        let engine = self.entries.remove(index).preset.engine();
         if was_active {
             self.active = self.find(&builtin_id(engine)).unwrap_or(0);
         } else if self.active > index {
@@ -531,7 +651,13 @@ impl PresetStore {
             // lo importa.
             preset.id = String::new();
         }
-        write_preset(path, &preset)
+        write_preset(path, &preset)?;
+        // La miniatura viaja al lado: `foo.veeet.toml` → `foo.veeet.png`.
+        let thumbnail = entry.thumbnail();
+        if thumbnail.exists() {
+            let _ = std::fs::copy(thumbnail, path.with_extension("png"));
+        }
+        Ok(())
     }
 
     /// Instala un archivo de preset en la galería local.
@@ -541,12 +667,12 @@ impl PresetStore {
             preset.id = file_id(path);
         }
         let existing = self.find(&preset.id);
-        let outcome = match existing.map(|i| &self.entries[i]) {
+        let replaced = match existing.map(|i| &self.entries[i]) {
             Some(entry) if entry.origin == Origin::Market => {
                 if preset.version <= entry.preset.version {
                     return Ok(ImportOutcome::Unchanged(preset.id));
                 }
-                ImportOutcome::Updated(preset.id.clone())
+                existing
             }
             // Id libre, de fábrica o de un preset propio: entra como nuevo.
             other => {
@@ -554,34 +680,38 @@ impl PresetStore {
                 {
                     preset.id = self.new_id(&preset.name);
                 }
-                ImportOutcome::Added(preset.id.clone())
+                None
             }
         };
-        let entry = Entry {
-            preset,
-            origin: Origin::Market,
+        let id = preset.id.clone();
+        let file = match replaced {
+            Some(index) => self.entries[index].file.clone(),
+            None => self.file_for(Origin::Market, &id),
         };
-        write_preset(&self.path_of(&entry), &entry.preset)?;
-        match existing.filter(|_| matches!(outcome, ImportOutcome::Updated(_))) {
+        write_preset(&file, &preset)?;
+        let entry = Entry::new(preset, Origin::Market, file);
+        let shared_thumbnail = path.with_extension("png");
+        if shared_thumbnail.exists() {
+            let _ = std::fs::copy(shared_thumbnail, entry.thumbnail());
+        }
+        Ok(match replaced {
             Some(index) => {
                 if index == self.active {
                     self.dirty_since = None;
+                    self.saved_dirty = false;
                 }
                 self.entries[index] = entry;
+                ImportOutcome::Updated(id)
             }
-            None => self.entries.push(entry),
-        }
-        Ok(outcome)
+            None => {
+                self.entries.push(entry);
+                ImportOutcome::Added(id)
+            }
+        })
     }
 
-    fn path_of(&self, entry: &Entry) -> PathBuf {
-        let name = match entry.origin {
-            Origin::Builtin => entry.preset.engine().key().to_string(),
-            Origin::User | Origin::Market => entry.preset.id.clone(),
-        };
-        self.root
-            .join(entry.origin.dir())
-            .join(format!("{name}.toml"))
+    fn file_for(&self, origin: Origin, id: &str) -> PathBuf {
+        self.root.join(origin.dir()).join(format!("{id}.toml"))
     }
 
     fn new_id(&self, name: &str) -> String {
@@ -590,17 +720,27 @@ impl PresetStore {
         if base.is_empty() {
             base = "preset".to_string();
         }
-        let mut seed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0);
+        let mut seed =
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
         loop {
             let id = format!("{base}-{:06x}", seed & 0xff_ffff);
-            if self.find(&id).is_none() {
+            // También libre en disco: un archivo con otro id puede ocupar
+            // ese nombre.
+            if self.find(&id).is_none()
+                && !self.file_for(Origin::User, &id).exists()
+                && !self.file_for(Origin::Market, &id).exists()
+            {
                 return id;
             }
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
         }
+    }
+}
+
+fn remove_if_exists(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
+        _ => Ok(()),
     }
 }
 
@@ -611,34 +751,31 @@ fn default_author() -> String {
 /// Id a partir del nombre del archivo (`foo.veeet.toml` → `foo`).
 fn file_id(path: &Path) -> String {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    let stem = name
-        .strip_suffix(".veeet.toml")
-        .or_else(|| name.strip_suffix(".toml"))
-        .unwrap_or(name);
+    let stem =
+        name.strip_suffix(".veeet.toml").or_else(|| name.strip_suffix(".toml")).unwrap_or(name);
     sanitize_id(stem)
 }
 
 pub fn read_preset(path: &Path) -> Result<Preset> {
-    let size = std::fs::metadata(path)
-        .with_context(|| format!("leyendo {}", path.display()))?
-        .len();
-    if size > MAX_FILE_BYTES {
-        bail!("el archivo pesa {size} bytes (máximo {MAX_FILE_BYTES})");
-    }
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("leyendo {}", path.display()))?;
+    use std::io::Read;
+    let file = std::fs::File::open(path).with_context(|| format!("leyendo {}", path.display()))?;
+    let mut text = String::new();
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_string(&mut text)
+        .with_context(|| format!("leyendo {}", path.display()))?;
     parse_preset(&text)
 }
 
 pub fn parse_preset(text: &str) -> Result<Preset> {
     if text.len() as u64 > MAX_FILE_BYTES {
-        bail!("el preset es demasiado grande");
+        bail!("el preset pesa más de {MAX_FILE_BYTES} bytes");
     }
     let mut value: toml::Table =
         toml::from_str(text).context("el archivo no es un preset válido")?;
     // Lo que falta en `[params]` toma el valor de fábrica de su motor, no el
     // de la onda: los archivos solo guardan lo que el motor usa.
     if let Some(toml::Value::Table(params)) = value.get_mut("params") {
+        upgrade_legacy(params);
         let engine = params
             .get("preset")
             .cloned()
@@ -652,11 +789,75 @@ pub fn parse_preset(text: &str) -> Result<Preset> {
             }
         }
     }
-    let mut preset: Preset = toml::Value::Table(value)
-        .try_into()
-        .context("el archivo no es un preset válido")?;
+    let mut preset: Preset =
+        toml::Value::Table(value).try_into().context("el archivo no es un preset válido")?;
     preset.sanitize();
     Ok(preset)
+}
+
+/// Las escenas guardadas con motores que hoy son varios pasan al motor de
+/// su variante: `attractor` (sistema y caos), `sphere` (burbuja/pulso) y
+/// `plenoptic` (círculos/líneas/barras).
+fn upgrade_legacy(params: &mut toml::Table) {
+    let int = |params: &mut toml::Table, key: &str| {
+        params.remove(key).and_then(|v| v.as_integer()).unwrap_or(0)
+    };
+    match params.get("preset").and_then(|v| v.as_str()) {
+        Some("attractor") => {
+            let system = int(params, "attractor_system");
+            let rho = params
+                .remove("attractor_rho")
+                .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
+                .unwrap_or(28.0);
+            let (key, field, value) = match system {
+                1 => ("rossler", "rossler_c", (3.5 + (rho - 20.0) * 0.08).clamp(3.0, 8.0)),
+                2 => ("aizawa", "aizawa_d", (rho * 0.125).clamp(2.5, 4.5)),
+                3 => ("thomas", "thomas_b", (0.32 - rho * 0.004).clamp(0.08, 0.30)),
+                _ => ("lorenz", "lorenz_rho", rho),
+            };
+            params.insert("preset".into(), key.into());
+            params.insert(field.into(), toml::Value::Float(value));
+        }
+        Some("sphere") => {
+            let key =
+                if int(params, "sphere_mode") == 1 { "sphere_pulse" } else { "sphere_bubble" };
+            params.insert("preset".into(), key.into());
+        }
+        Some("plenoptic") => {
+            let key = match int(params, "plen_mode") {
+                1 => "plen_lines",
+                2 => "plen_bars",
+                _ => "plen_circles",
+            };
+            params.insert("preset".into(), key.into());
+        }
+        _ => {}
+    }
+}
+
+/// Archivo de fábrica de antes de que el motor se partiera.
+fn legacy_file(engine: VisualPreset) -> Option<&'static str> {
+    match engine {
+        VisualPreset::Lorenz
+        | VisualPreset::Rossler
+        | VisualPreset::Aizawa
+        | VisualPreset::Thomas => Some("attractor.toml"),
+        VisualPreset::SphereBubble | VisualPreset::SpherePulse => Some("sphere.toml"),
+        VisualPreset::PlenCircles | VisualPreset::PlenLines | VisualPreset::PlenBars => {
+            Some("plenoptic.toml")
+        }
+        _ => None,
+    }
+}
+
+/// Id de un preset de fábrica que cambió de nombre al partirse su motor.
+fn current_id(id: &str) -> &str {
+    match id {
+        "builtin-attractor" => "builtin-lorenz",
+        "builtin-sphere" => "builtin-sphere_bubble",
+        "builtin-plenoptic" => "builtin-plen_circles",
+        other => other,
+    }
 }
 
 /// Texto del archivo de un preset, sin los ajustes que su motor no usa.
@@ -673,11 +874,18 @@ fn write_preset(path: &Path, preset: &Preset) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creando {}", dir.display()))?;
     }
-    let text = preset_to_string(preset)?;
-    let tmp = path.with_extension("toml.tmp");
+    write_atomic(path, &preset_to_string(preset)?)
+}
+
+/// Escribe `text` en un temporal y lo renombra: un corte a medias nunca deja
+/// el archivo truncado.
+pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
+    let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, text).with_context(|| format!("escribiendo {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("escribiendo {}", path.display()))?;
-    Ok(())
+    std::fs::rename(&tmp, path).map_err(|err| {
+        let _ = std::fs::remove_file(&tmp);
+        anyhow::Error::new(err).context(format!("escribiendo {}", path.display()))
+    })
 }
 
 #[cfg(test)]
@@ -685,10 +893,7 @@ mod tests {
     use super::*;
 
     fn temp_root(name: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("veeet-test-{name}-{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -717,7 +922,7 @@ mod tests {
             ..Preset::default()
         };
         preset.params.ring_radius = 1.2;
-        preset.params.color_mode = crate::config::ColorMode::Custom;
+        preset.params.color_mode = crate::visual::ColorMode::Custom;
         let text = preset_to_string(&preset).unwrap();
         assert!(text.contains("ring_radius"));
         assert!(!text.contains("alchemy_"));
@@ -733,10 +938,7 @@ mod tests {
 preset = \"windmill\"
 ";
         let preset = parse_preset(text).unwrap();
-        assert_eq!(
-            preset.params,
-            VisualCfg::defaults_for(VisualPreset::Windmill)
-        );
+        assert_eq!(preset.params, VisualCfg::defaults_for(VisualPreset::Windmill));
         assert!(!preset.params.grid_tile);
     }
 
@@ -748,10 +950,7 @@ preset = \"hurricane\"
 ";
         let preset = parse_preset(text).unwrap();
         assert_eq!(preset.params.preset, VisualPreset::Ambience);
-        assert_eq!(
-            VisualPreset::from_alias("huracan"),
-            Some(VisualPreset::Ambience)
-        );
+        assert_eq!(VisualPreset::from_alias("huracan"), Some(VisualPreset::Ambience));
     }
 
     #[test]
@@ -761,16 +960,13 @@ preset = \"hurricane\"
             panic!()
         };
         for key in fields.keys() {
-            assert!(
-                VisualPreset::all().iter().any(|e| e.uses(key)),
-                "ningún motor usa `{key}`"
-            );
+            assert!(VisualPreset::all().iter().any(|e| e.uses(key)), "ningún motor usa `{key}`");
         }
         for list in [
-            crate::config::LIGHT_KEYS,
-            crate::config::COLOR_KEYS,
-            crate::config::GRID_KEYS,
-            crate::config::AUDIO_KEYS,
+            crate::visual::LIGHT_KEYS,
+            crate::visual::COLOR_KEYS,
+            crate::visual::GRID_KEYS,
+            crate::visual::AUDIO_KEYS,
         ] {
             for key in list {
                 assert!(fields.contains_key(*key), "`{key}` no existe");
@@ -791,6 +987,19 @@ preset = \"hurricane\"
         p.reset_keys(&["exposure"]);
         assert_eq!(p.exposure, 1.0);
         assert_eq!(p.alchemy_speed, 3.0);
+    }
+
+    #[test]
+    fn copy_keys_only_touches_listed() {
+        let mut saved = VisualCfg::defaults_for(VisualPreset::Alchemy);
+        saved.exposure = 2.0;
+        saved.contrast = 1.5;
+        let mut p = VisualCfg::defaults_for(VisualPreset::Alchemy);
+        p.copy_keys(&saved, &["exposure"]);
+        assert_eq!(p.exposure, 2.0);
+        assert_ne!(p.contrast, 1.5);
+        assert!(p.same_keys(&saved, &["exposure"]));
+        assert!(!p.same_keys(&saved, &["contrast"]));
     }
 
     #[test]
@@ -824,43 +1033,10 @@ preset = \"hurricane\"
     }
 
     #[test]
-    fn migrates_old_config() {
-        let old = r#"
-mode = "windowed"
-[visual]
-preset = "alchemy"
-exposure = 1.7
-glow = 2.5
-grid_tile = false
-alchemy_trail = 0.9
-[audio]
-gain = 2.0
-beat_sensitivity = 0.9
-"#;
-        let mut config: Config = toml::from_str(old).unwrap();
-        assert!(config.legacy_visual.is_some());
-        let root = temp_root("migrate");
-        let store = PresetStore::open(root.clone(), &mut config);
-        assert_eq!(config.active_preset, "builtin-alchemy");
-        assert_eq!(config.visual.preset, VisualPreset::Alchemy);
-        assert_eq!(config.visual.alchemy_trail, 0.9);
-        assert_eq!(config.visual.gain, 2.0);
-        // Los valores compartidos pasan a cada preset por separado.
-        let wave = &store.entries()[store.find("builtin-wavy_form3").unwrap()];
-        assert_eq!(wave.preset.params.exposure, 1.7);
-        assert!(wave.preset.params.grid_tile);
-        assert!(root.join("builtin").join("alchemy.toml").exists());
-        // `[visual]` ya no se escribe.
-        assert!(!toml::to_string(&config).unwrap().contains("[visual]"));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
     fn presets_are_independent() {
         let root = temp_root("independent");
-        let mut config = Config::default();
-        let mut store = PresetStore::open(root.clone(), &mut config);
-        let mut edited = config.visual.clone();
+        let mut store = PresetStore::open(root.clone(), "");
+        let mut edited = store.active_params().clone();
         edited.exposure = 2.5;
         store.sync_params(&edited);
         let ring = store.select("builtin-wave_ring").unwrap();
@@ -873,8 +1049,7 @@ beat_sensitivity = 0.9
     #[test]
     fn create_duplicate_delete() {
         let root = temp_root("crud");
-        let mut config = Config::default();
-        let mut store = PresetStore::open(root.clone(), &mut config);
+        let mut store = PresetStore::open(root.clone(), "");
         let id = store.create(VisualPreset::Windmill);
         assert!(root.join("user").join(format!("{id}.toml")).exists());
         let copy = store.duplicate(store.find(&id).unwrap()).unwrap();
@@ -885,7 +1060,7 @@ beat_sensitivity = 0.9
         assert!(!store.delete("builtin-windmill"));
 
         // Al reabrir, el preset del usuario sigue ahí.
-        let reopened = PresetStore::open(root.clone(), &mut Config::default());
+        let reopened = PresetStore::open(root.clone(), "");
         assert!(reopened.find(&id).is_some());
         let _ = std::fs::remove_dir_all(root);
     }
@@ -893,7 +1068,7 @@ beat_sensitivity = 0.9
     #[test]
     fn import_rules() {
         let root = temp_root("import");
-        let mut store = PresetStore::open(root.join("presets"), &mut Config::default());
+        let mut store = PresetStore::open(root.join("presets"), "");
 
         let mut shared = Preset {
             id: "nebula".into(),
@@ -904,28 +1079,12 @@ beat_sensitivity = 0.9
         };
         let file = root.join("nebula.veeet.toml");
         write_preset(&file, &shared).unwrap();
-        assert_eq!(
-            store.import(&file).unwrap(),
-            ImportOutcome::Added("nebula".into())
-        );
-        assert_eq!(
-            store.import(&file).unwrap(),
-            ImportOutcome::Unchanged("nebula".into())
-        );
+        assert_eq!(store.import(&file).unwrap(), ImportOutcome::Added("nebula".into()));
+        assert_eq!(store.import(&file).unwrap(), ImportOutcome::Unchanged("nebula".into()));
         shared.version = 2;
         write_preset(&file, &shared).unwrap();
-        assert_eq!(
-            store.import(&file).unwrap(),
-            ImportOutcome::Updated("nebula".into())
-        );
-        assert_eq!(
-            store
-                .entries()
-                .iter()
-                .filter(|e| e.preset.id == "nebula")
-                .count(),
-            1
-        );
+        assert_eq!(store.import(&file).unwrap(), ImportOutcome::Updated("nebula".into()));
+        assert_eq!(store.entries().iter().filter(|e| e.preset.id == "nebula").count(), 1);
 
         // Corrupto y demasiado grande: se rechazan.
         let corrupt = root.join("corrupt.veeet.toml");
@@ -941,6 +1100,169 @@ beat_sensitivity = 0.9
         edited.exposure = 0.1;
         store.sync_params(&edited);
         assert_ne!(store.active_params().exposure, 0.1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn file_name_differs_from_id() {
+        let root = temp_root("file-id");
+        let user = root.join("user");
+        std::fs::create_dir_all(&user).unwrap();
+        let foo = user.join("foo.toml");
+        std::fs::write(
+            &foo,
+            "id = \"bar\"
+name = \"Bar\"
+[params]
+preset = \"scope\"
+",
+        )
+        .unwrap();
+        let mut store = PresetStore::open(root.clone(), "bar");
+        assert_eq!(store.active_id(), "bar");
+        let mut edited = store.active_params().clone();
+        edited.exposure = 2.0;
+        store.sync_params(&edited);
+        store.save_active();
+        // Se escribe el mismo archivo, no uno nuevo con el nombre del id.
+        assert!(!user.join("bar.toml").exists());
+        assert_eq!(read_preset(&foo).unwrap().params.exposure, 2.0);
+        std::fs::write(user.join("foo.png"), b"png").unwrap();
+        assert!(store.delete("bar"));
+        assert!(!foo.exists());
+        assert!(!user.join("foo.png").exists(), "la miniatura se borra con el preset");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reserved_names_are_renamed() {
+        assert_eq!(sanitize_id("CON"), "con-1");
+        assert_eq!(sanitize_id("com1"), "com1-1");
+        assert_eq!(sanitize_id("console"), "console");
+    }
+
+    #[test]
+    fn failed_flush_is_retried() {
+        let root = temp_root("retry");
+        let mut store = PresetStore::open(root.clone(), "");
+        // Un directorio donde va el archivo hace fallar la escritura.
+        let target = root.join("builtin").join("wavy_form3.toml");
+        std::fs::create_dir_all(&target).unwrap();
+        let mut edited = store.active_params().clone();
+        edited.exposure = 2.0;
+        store.sync_params(&edited);
+        store.save_active();
+        assert!(store.dirty_since.is_some());
+        std::fs::remove_dir_all(&target).unwrap();
+        store.flush();
+        assert!(store.dirty_since.is_none());
+        assert_eq!(read_preset(&target).unwrap().params.exposure, 2.0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn old_attractor_presets_split_by_system() {
+        for (system, engine) in [
+            (0, VisualPreset::Lorenz),
+            (1, VisualPreset::Rossler),
+            (2, VisualPreset::Aizawa),
+            (3, VisualPreset::Thomas),
+        ] {
+            let text = format!(
+                "id = \"x\"
+[params]
+preset = \"attractor\"
+attractor_system = {system}
+attractor_rho = 40.0
+"
+            );
+            let preset = parse_preset(&text).unwrap();
+            assert_eq!(preset.engine(), engine);
+        }
+        let p = parse_preset(
+            "[params]
+preset = \"attractor\"
+attractor_system = 3
+attractor_rho = 40.0
+",
+        )
+        .unwrap();
+        assert!((p.params.thomas_b - 0.16).abs() < 1e-4);
+    }
+
+    #[test]
+    fn old_sphere_and_plenoptic_split_by_mode() {
+        let load = |preset: &str, field: &str, value: u32| {
+            parse_preset(&format!(
+                "[params]
+preset = \"{preset}\"
+{field} = {value}
+"
+            ))
+            .unwrap()
+            .engine()
+        };
+        assert_eq!(load("sphere", "sphere_mode", 0), VisualPreset::SphereBubble);
+        assert_eq!(load("sphere", "sphere_mode", 1), VisualPreset::SpherePulse);
+        assert_eq!(load("plenoptic", "plen_mode", 0), VisualPreset::PlenCircles);
+        assert_eq!(load("plenoptic", "plen_mode", 1), VisualPreset::PlenLines);
+        assert_eq!(load("plenoptic", "plen_mode", 2), VisualPreset::PlenBars);
+    }
+
+    #[test]
+    fn edits_go_to_draft_until_saved() {
+        let root = temp_root("draft");
+        let id = builtin_id(VisualPreset::Alchemy);
+        let mut store = PresetStore::open(root.clone(), &id);
+        let toml = root.join("builtin").join("alchemy.toml");
+        let draft = toml.with_extension("draft");
+        assert_eq!(store.scene_state(), SceneState::Original);
+
+        let mut edited = store.active_params().clone();
+        edited.exposure = 2.0;
+        store.sync_params(&edited);
+        store.flush();
+        assert_eq!(store.scene_state(), SceneState::Edited);
+        assert!(!toml.exists(), "lo guardado no cambia con un borrador");
+        assert!(draft.exists());
+
+        // El borrador sobrevive a reabrir la galería.
+        let mut store = PresetStore::open(root.clone(), &id);
+        assert_eq!(store.active_params().exposure, 2.0);
+        assert_eq!(store.saved_params().exposure, 1.0);
+
+        assert!(store.save_active());
+        assert_eq!(store.scene_state(), SceneState::Saved);
+        assert!(!draft.exists());
+        assert_eq!(read_preset(&toml).unwrap().params.exposure, 2.0);
+
+        edited.exposure = 0.5;
+        store.sync_params(&edited);
+        assert_eq!(store.discard_active().exposure, 2.0);
+        assert_eq!(store.scene_state(), SceneState::Saved);
+        assert!(!draft.exists());
+
+        // Guardar los valores de fábrica no deja archivo.
+        store.sync_params(&VisualCfg::defaults_for(VisualPreset::Alchemy));
+        store.save_active();
+        assert_eq!(store.scene_state(), SceneState::Original);
+        assert!(!toml.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_as_new_takes_the_edits() {
+        let root = temp_root("save-as-new");
+        let id = builtin_id(VisualPreset::Alchemy);
+        let mut store = PresetStore::open(root.clone(), &id);
+        let mut edited = store.active_params().clone();
+        edited.exposure = 2.0;
+        store.sync_params(&edited);
+        let new_id = store.save_as_new();
+        assert_eq!(store.active_params().exposure, 1.0, "el origen vuelve a lo guardado");
+        let index = store.find(&new_id).unwrap();
+        assert_eq!(store.entries()[index].preset.params.exposure, 2.0);
+        assert_eq!(store.entries()[index].origin, Origin::User);
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -12,9 +12,9 @@ use bytemuck::Zeroable;
 
 use super::{Vertex, hsl_to_rgb, push_disc, push_segment, push_tri, resample_bands, scale_rgb};
 use crate::audio::AnalysisFrame;
-use crate::config::{VisualCfg, VisualPreset};
 use crate::render::alchemy::FeedbackParams;
 use crate::render::palette;
+use crate::visual::{VisualCfg, VisualPreset};
 
 /// Lo que todos los builders necesitan del frame.
 pub struct Frame<'a> {
@@ -23,10 +23,16 @@ pub struct Frame<'a> {
     pub width: f32,
     pub height: f32,
     pub time: f32,
+    pub dt: f32,
     pub ppp: f32,
 }
 
 impl Frame<'_> {
+    /// Sensibilidad relativa a la de fábrica (1.5 = 1).
+    fn sens(&self) -> f32 {
+        self.cfg.sensitivity.max(0.0) / 1.5
+    }
+
     fn min_dim(&self) -> f32 {
         self.width.min(self.height)
     }
@@ -56,7 +62,6 @@ struct MeshNode {
 }
 
 pub struct FxState {
-    last_time: f32,
     dt: f32,
     hue: f32,
     bands: Vec<f32>,
@@ -103,9 +108,6 @@ pub struct FxState {
     // Gravedad
     /// Picos vivos: en cada golpe nace uno al azar, se apilan y se apagan.
     peaks: Vec<Peak>,
-    /// Al entrar a la escena se limpian picos y resortes (la nube de
-    /// puntos la comparte con Esfera).
-    pull_fresh: bool,
     /// Tono único de la malla: en cada golpe salta `pull_hue_to` un paso
     /// áureo por la paleta y `pull_hue` lo alcanza con un fundido corto.
     pull_hue: f32,
@@ -117,6 +119,10 @@ pub struct FxState {
     att_p: Vec<[f32; 3]>,
     /// Cola de puntos de cada trayectoria.
     att_tail: Vec<Vec<[f32; 3]>>,
+    /// Fracción de paso de integración pendiente (pasos por segundo fijos).
+    att_steps: f32,
+    /// Reloj de emisión continua de Niagara (30 Hz, como el original).
+    niagara_tick: f32,
 }
 
 /// Un punto de la esfera de partículas: posición esférica fija, la banda
@@ -182,7 +188,6 @@ impl FxState {
     pub fn new() -> Self {
         let (from, to, set) = Self::initial_palette();
         Self {
-            last_time: 0.0,
             dt: 1.0 / 60.0,
             hue: 0.0,
             bands: Vec::with_capacity(64),
@@ -212,13 +217,32 @@ impl FxState {
             sphere_key: 0,
             sphere_links: 3,
             peaks: Vec::new(),
-            pull_fresh: false,
             pull_hue: 0.0,
             pull_hue_to: 0.0,
             att_system: u32::MAX,
             att_p: Vec::new(),
             att_tail: Vec::new(),
+            att_steps: 0.0,
+            niagara_tick: 0.0,
         }
+    }
+
+    /// Al cambiar de escena: lo que dejó la anterior (malla, nube de la
+    /// esfera, picos, colas) no se arrastra a la nueva.
+    pub fn enter(&mut self) {
+        self.kick = 0.0;
+        self.mesh.clear();
+        self.shock_r = f32::INFINITY;
+        self.shock_force = 0.0;
+        self.sphere_nodes.clear();
+        self.peaks.clear();
+        self.pull_hue = self.hue;
+        self.pull_hue_to = self.hue;
+        self.att_system = u32::MAX;
+        self.att_p.clear();
+        self.att_tail.clear();
+        self.att_steps = 0.0;
+        self.niagara_tick = 0.0;
     }
 
     /// xorshift32 en [0, 1).
@@ -270,11 +294,7 @@ impl FxState {
                 [black, rgb(m), black, white]
             }
             13..=19 => {
-                let j = if set - 13 < 3 {
-                    2 - (set - 13)
-                } else {
-                    set - 13
-                };
+                let j = if set - 13 < 3 { 2 - (set - 13) } else { set - 13 };
                 let [m, l] = HUES[j];
                 let light = if j == 6 { [0.63, 0.63, 0.63] } else { rgb(l) };
                 [dark(m), light, light, white]
@@ -301,7 +321,7 @@ impl FxState {
             return;
         }
         if self.pal_fade < 1.0 {
-            self.pal_fade = (self.pal_fade + self.pal_rate).min(1.0);
+            self.pal_fade = (self.pal_fade + self.pal_rate * self.wmp_frames()).min(1.0);
             for k in 0..4 {
                 for c in 0..3 {
                     self.pal_cur[k][c] = self.pal_from[k][c]
@@ -330,24 +350,26 @@ impl FxState {
         } else {
             (self.pal_cur[2], self.pal_cur[3], (t - 0.5) * 2.0)
         };
-        [
-            a[0] + (b[0] - a[0]) * u,
-            a[1] + (b[1] - a[1]) * u,
-            a[2] + (b[2] - a[2]) * u,
-        ]
+        [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u]
+    }
+
+    /// Color de X Marca en `t`: los colores personalizados del preset si
+    /// están activos; si no, la paleta del momento del original.
+    fn xmarks_color(&self, cfg: &VisualCfg, t: f32) -> [f32; 3] {
+        match palette::custom(cfg) {
+            Some(colors) => palette::cycle3(&colors, self.hue + t),
+            None => self.pal_color(t),
+        }
     }
 
     /// Dibuja el preset y devuelve el feedback. Los presets sin feedback
     /// devuelven parámetros en cero (no se usan).
     pub fn build(&mut self, out: &mut Vec<Vertex>, f: &Frame<'_>) -> FeedbackParams {
-        self.dt = (f.time - self.last_time).clamp(0.001, 0.1);
-        self.last_time = f.time;
+        self.dt = f.dt;
         self.hue = (self.hue + self.dt * 0.02 * f.cfg.color_cycle).rem_euclid(1.0);
         if f.analysis.beat {
             // La fuerza del golpe escala el empujón: no todos los beats pegan igual.
-            self.kick = self
-                .kick
-                .max(0.55 + 0.45 * f.analysis.beat_strength.clamp(0.0, 1.0));
+            self.kick = self.kick.max(0.55 + 0.45 * f.analysis.beat_strength.clamp(0.0, 1.0));
         } else {
             self.kick *= (-self.dt * 5.5).exp();
         }
@@ -360,10 +382,15 @@ impl FxState {
             VisualPreset::Particles => self.particles(out, f),
             VisualPreset::Corona => self.corona(out, f),
             VisualPreset::Spikes => self.spikes(out, f),
-            VisualPreset::Sphere => self.sphere(out, f),
+            VisualPreset::SphereBubble | VisualPreset::SpherePulse => self.sphere(out, f),
             VisualPreset::Gravity => self.gravity(out, f),
-            VisualPreset::Plenoptic => self.plenoptic(out, f),
-            VisualPreset::Attractor => self.attractor(out, f),
+            VisualPreset::PlenCircles | VisualPreset::PlenLines | VisualPreset::PlenBars => {
+                self.plenoptic(out, f)
+            }
+            VisualPreset::Lorenz
+            | VisualPreset::Rossler
+            | VisualPreset::Aizawa
+            | VisualPreset::Thomas => self.attractor(out, f),
             VisualPreset::WavyForm3 | VisualPreset::Alchemy | VisualPreset::Ambience => {
                 FeedbackParams::zeroed()
             }
@@ -404,18 +431,14 @@ impl FxState {
         let (cx, cy) = f.center();
         let outer = f.min_dim() * 0.5 * f.cfg.ring_radius;
         let inner = outer * f.cfg.ring_inner;
-        let sensitivity = f.cfg.sensitivity.max(0.0) / 1.5;
+        let sensitivity = f.sens();
         let rotation = f.time * f.cfg.ring_rotation * TAU;
         let base_hw = (f.cfg.line_width * f.ppp * 0.5).max(0.6);
         let steps = f.cfg.ring_steps.max(8) as usize;
         let custom = palette::custom(f.cfg);
 
         for k in 0..rings {
-            let t = if rings > 1 {
-                k as f32 / (rings - 1) as f32
-            } else {
-                0.5
-            };
+            let t = if rings > 1 { k as f32 / (rings - 1) as f32 } else { 0.5 };
             let energy = self.bands[k];
             // Graves al centro (respiran más), agudos afuera.
             let radius = (inner + (outer - inner) * t) * (1.0 + 0.10 * energy * (1.0 - t));
@@ -479,27 +502,21 @@ impl FxState {
             return self.feedback(f.cfg.fx_trail);
         }
         let (_, cy) = f.center();
-        let amp = f.height * f.cfg.scope_height * f.cfg.sensitivity.max(0.0) / 1.5;
+        let amp = f.height * f.cfg.scope_height * f.sens();
         let hw = (f.cfg.line_width * f.ppp * 0.75).max(0.8);
         let level = f.analysis.level.clamp(0.0, 1.0);
         let custom = palette::custom(f.cfg);
         let step = (n / 512).max(1);
         // Espejo: una segunda onda invertida, con el tono corrido.
-        let passes: &[(f32, f32)] = if f.cfg.scope_mirror {
-            &[(1.0, 0.0), (-1.0, 0.5)]
-        } else {
-            &[(1.0, 0.0)]
-        };
+        let passes: &[(f32, f32)] =
+            if f.cfg.scope_mirror { &[(1.0, 0.0), (-1.0, 0.5)] } else { &[(1.0, 0.0)] };
         for &(sign, shift) in passes {
             let mut prev: Option<((f32, f32), [f32; 4])> = None;
             for i in (0..n).step_by(step) {
                 let u = i as f32 / (n - 1) as f32;
                 let p = (u * f.width, cy + sign * wave[i] * amp);
                 let t = (self.hue + 0.25 * u + shift).rem_euclid(1.0);
-                let rgb = match &custom {
-                    Some(colors) => palette::cycle3(colors, t),
-                    None => palette::sample(palette::ALCHEMY, t),
-                };
+                let rgb = palette::paint(&custom, t);
                 let c = scale_rgb(rgb, 0.8 + 0.6 * level);
                 if let Some((pp, pc)) = prev {
                     push_segment(out, pp, p, pc, c, hw);
@@ -540,9 +557,16 @@ impl FxState {
         // Como en el original, solo los golpes emiten: entre beats casi nada,
         // así quedan pocas líneas separadas en vez de un peine continuo.
         // Una sola línea por golpe: solo el cuadro del beat emite.
+        // Emisión continua a 30 líneas por segundo, como el original: si
+        // fuera por cuadro, a 144 Hz saldrían casi cinco veces más.
+        self.niagara_tick = (self.niagara_tick + self.dt * 30.0).min(2.0);
+        let tick = self.niagara_tick >= 1.0;
+        if tick {
+            self.niagara_tick -= 1.0;
+        }
         let intensity = if f.analysis.beat {
             (0.75 + 0.5 * level).min(1.0)
-        } else if f.cfg.niagara_continuous {
+        } else if f.cfg.niagara_continuous && tick {
             level * 0.8
         } else {
             0.0
@@ -553,7 +577,7 @@ impl FxState {
         let gray = [intensity, intensity, intensity, 1.0];
         let wave = &f.analysis.waveform;
         let n = wave.len().max(1);
-        let amp = w * 0.05 * f.cfg.sensitivity.max(0.0) / 1.5;
+        let amp = w * 0.05 * f.sens();
         let points = f.cfg.niagara_steps.max(2) as usize;
         let line = f.cfg.niagara_line;
         let sample = |k: usize| wave.get(k * (n - 1) / (points - 1)).copied().unwrap_or(0.0);
@@ -563,10 +587,8 @@ impl FxState {
             // Escalones: tramos verticales unidos por saltos horizontales.
             let x_at = |k: usize| x_emit + sign * sample(k) * amp;
             for k in 0..points - 1 {
-                let (y0, y1) = (
-                    h * k as f32 / (points - 1) as f32,
-                    h * (k + 1) as f32 / (points - 1) as f32,
-                );
+                let (y0, y1) =
+                    (h * k as f32 / (points - 1) as f32, h * (k + 1) as f32 / (points - 1) as f32);
                 let x = x_at(k);
                 push_segment(out, (x, y0), (x, y1), gray, gray, line);
                 push_segment(out, (x, y1), (x_at(k + 1), y1), gray, gray, line);
@@ -583,12 +605,7 @@ impl FxState {
         FeedbackParams {
             // Las líneas avanzan a pulsos: en el golpe la contracción se
             // acelera y entre golpes casi se detiene.
-            stretch: [
-                f.cfg
-                    .niagara_squeeze
-                    .powf(frames * speed * (0.35 + 1.8 * self.kick)),
-                1.0,
-            ],
+            stretch: [f.cfg.niagara_squeeze.powf(frames * speed * (0.35 + 1.8 * self.kick)), 1.0],
             // Y ondulan con el golpe: desplazamiento horizontal según la
             // altura, que se apaga junto con el kick.
             warp_amp: 0.0025 * self.kick,
@@ -642,9 +659,7 @@ impl FxState {
         const STEPS: usize = 120;
         let sample = |i: usize| {
             let u = i as f32 / STEPS as f32;
-            wave.get((u * (n - 1) as f32) as usize)
-                .copied()
-                .unwrap_or(0.0)
+            wave.get((u * (n - 1) as f32) as usize).copied().unwrap_or(0.0)
         };
         // Desplazamiento perpendicular de un borde en el punto `i`.
         let edge = |sign: f32, i: usize, extra: f32| {
@@ -763,12 +778,13 @@ impl FxState {
     /// Los "sparkles" del original: cruces de 5 px dispersas alrededor del
     /// centro. `k` es la densidad (fracción de la pantalla), con un tope para
     /// no rebasar el presupuesto de vértices en pantallas grandes.
-    fn sparkles(&mut self, out: &mut Vec<Vertex>, f: &Frame<'_>, k: f32) {
+    /// `amount` 1 = la densidad del original (~600 cruces por golpe).
+    fn sparkles(&mut self, out: &mut Vec<Vertex>, f: &Frame<'_>, amount: f32) {
         let (w, h) = (f.width, f.height);
         let arm = (f.ppp * 2.0).max(1.5);
-        let arms = scale_rgb(self.pal_color(0.66), 1.0);
+        let arms = scale_rgb(self.xmarks_color(f.cfg, 0.66), 1.0);
         let center = [1.0, 1.0, 1.0, 1.0];
-        let count = ((w * h * k).round() as usize).min(800);
+        let count = ((600.0 * amount).round() as usize).min(1200);
         for _ in 0..count {
             // Posición al azar, empujada hacia el centro por un factor de
             // 0..0.9 al azar (la misma regla del original).
@@ -776,22 +792,8 @@ impl FxState {
             let ry = self.random() * (h - 2.0) - h * 0.5;
             let px = w * 0.5 + rx * (self.random() * 0.9 + 0.1);
             let py = h * 0.5 + ry * (self.random() * 0.9 + 0.1);
-            push_segment(
-                out,
-                (px - arm, py),
-                (px + arm, py),
-                arms,
-                arms,
-                f.ppp.max(0.7),
-            );
-            push_segment(
-                out,
-                (px, py - arm),
-                (px, py + arm),
-                arms,
-                arms,
-                f.ppp.max(0.7),
-            );
+            push_segment(out, (px - arm, py), (px + arm, py), arms, arms, f.ppp.max(0.7));
+            push_segment(out, (px, py - arm), (px, py + arm), arms, arms, f.ppp.max(0.7));
             push_disc(out, (px, py), arm * 0.7, center, 6);
         }
     }
@@ -812,7 +814,7 @@ impl FxState {
                 self.x_dir = -self.x_dir;
             }
             if self.random() < 0.2 {
-                self.sparkles(out, f, 0.004 * f.cfg.xmarks_sparkles);
+                self.sparkles(out, f, f.cfg.xmarks_sparkles);
             }
             if self.random() < 0.05 {
                 let flash = [0.95, 0.95, 0.95, 1.0];
@@ -847,28 +849,19 @@ impl FxState {
             let wave = &f.analysis.waveform;
             let n = wave.len();
             if n >= 2 {
-                let amp = h * f.cfg.xmarks_amplitude * f.cfg.sensitivity.max(0.0) / 1.5;
+                let amp = h * f.cfg.xmarks_amplitude * f.sens();
                 let hw = (f.cfg.line_width * f.ppp).max(0.8);
                 // Trazo casi blanco (el índice 0xfe del original), tintado por
                 // la paleta del momento.
-                let stroke = scale_rgb(self.pal_color(0.78), 1.1 + 0.3 * level);
+                let stroke = scale_rgb(self.xmarks_color(f.cfg, 0.78), 1.1 + 0.3 * level);
                 self.line_scope(out, wave, self.x_angle, cx, cy, w, amp, stroke, hw);
-                self.line_scope(
-                    out,
-                    wave,
-                    self.x_angle + PI * 0.5,
-                    cx,
-                    cy,
-                    w,
-                    amp,
-                    stroke,
-                    hw,
-                );
+                self.line_scope(out, wave, self.x_angle + PI * 0.5, cx, cy, w, amp, stroke, hw);
             }
         }
 
         // --- Borde perimetral (border(1) del original), en el color oscuro. ---
-        let border = scale_rgb(self.pal_cur[0], 0.9);
+        let border_rgb = custom_wmp(f.cfg).map_or(self.pal_cur[0], |(base, _, _)| base);
+        let border = scale_rgb(border_rgb, 0.9);
         let bw = (f.ppp * 1.4).max(1.0);
         push_segment(out, (0.0, 0.0), (w, 0.0), border, border, bw);
         push_segment(out, (0.0, h), (w, h), border, border, bw);
@@ -911,14 +904,7 @@ impl FxState {
         for j in 0..rows {
             for i in 0..cols {
                 let (x, y) = ((i as f32 + 0.5) * spacing, (j as f32 + 0.5) * spacing);
-                self.mesh.push(MeshNode {
-                    x,
-                    y,
-                    vx: 0.0,
-                    vy: 0.0,
-                    rest_x: x,
-                    rest_y: y,
-                });
+                self.mesh.push(MeshNode { x, y, vx: 0.0, vy: 0.0, rest_x: x, rest_y: y });
             }
         }
         self.mesh_cols = cols;
@@ -944,6 +930,9 @@ impl FxState {
 
     fn particles(&mut self, out: &mut Vec<Vertex>, f: &Frame<'_>) -> FeedbackParams {
         resample_bands(&f.analysis.bands, 3, &mut self.bands);
+        if self.bands.len() < 3 {
+            return self.feedback(f.cfg.fx_trail);
+        }
         let (bass, mid, treble) = (self.bands[0], self.bands[1], self.bands[2]);
         let (w, h) = (f.width, f.height);
         let aspect = w / h.max(1.0);
@@ -965,7 +954,8 @@ impl FxState {
         }
         let cols = self.mesh_cols;
         let rows = self.mesh_rows;
-        let spacing = 1.0 / self.mesh_grid as f32;
+        // La malla se arma con `rows` filas: ése es el largo de reposo.
+        let spacing = 1.0 / rows as f32;
 
         // Onda de choque: en cada golpe nace en el centro con la fuerza del
         // beat y crece hasta salir de la pantalla.
@@ -1002,12 +992,10 @@ impl FxState {
                 force[idx].0 += (p.rest_x - p.x) * tension;
                 force[idx].1 += (p.rest_y - p.y) * tension;
                 // Muelles con las vecinas de la derecha y de abajo.
-                for nidx in [
-                    (i + 1 < cols).then_some(idx + 1),
-                    (j + 1 < rows).then_some(idx + cols),
-                ]
-                .into_iter()
-                .flatten()
+                for nidx in
+                    [(i + 1 < cols).then_some(idx + 1), (j + 1 < rows).then_some(idx + cols)]
+                        .into_iter()
+                        .flatten()
                 {
                     let q = mesh[nidx];
                     let (ddx, ddy) = (q.x - p.x, q.y - p.y);
@@ -1065,10 +1053,7 @@ impl FxState {
                 0.0
             };
             let tone = self.hue + (disp * 0.06).min(0.2) + 0.25 * ring * self.shock_force;
-            let rgb = match &custom {
-                Some(colors) => palette::cycle3(colors, tone),
-                None => palette::sample(palette::ALCHEMY, tone.rem_euclid(1.0)),
-            };
+            let rgb = palette::paint(&custom, tone);
             let c = scale_rgb(
                 rgb,
                 (0.16
@@ -1078,35 +1063,17 @@ impl FxState {
                     + 0.45 * kick)
                     .min(2.2),
             );
-            push_tri(
-                out,
-                (sx - s, sy - s),
-                (sx + s, sy - s),
-                (sx + s, sy + s),
-                c,
-                c,
-                c,
-            );
-            push_tri(
-                out,
-                (sx - s, sy - s),
-                (sx + s, sy + s),
-                (sx - s, sy + s),
-                c,
-                c,
-                c,
-            );
+            push_tri(out, (sx - s, sy - s), (sx + s, sy - s), (sx + s, sy + s), c, c, c);
+            push_tri(out, (sx - s, sy - s), (sx + s, sy + s), (sx - s, sy + s), c, c, c);
         }
 
         // --- Enlaces opcionales: aristas tenues hacia la derecha y hacia
         // abajo; solo con mallas chicas (el presupuesto de vértices no da
         // para enlaces en las muy densas). ---
-        if cfg.particles_links > 0.01 && mesh.len() <= 9000 {
+        // Punto (6 vértices) + 2 enlaces (12) por nodo dentro del tope.
+        if cfg.particles_links > 0.01 && mesh.len() * 18 <= super::MAX_VERTICES {
             let link_c = scale_rgb(
-                match &custom {
-                    Some(colors) => palette::cycle3(colors, self.hue),
-                    None => palette::sample(palette::ALCHEMY, self.hue),
-                },
+                palette::paint(&custom, self.hue),
                 cfg.particles_links * (0.25 + 0.4 * level + 0.3 * kick),
             );
             for j in 0..rows {
@@ -1167,14 +1134,11 @@ impl FxState {
         let kick = self.kick;
         let bass = self.bands[0].clamp(0.0, 1.5);
         let custom = palette::custom(f.cfg);
-        let color_at = |t: f32| match &custom {
-            Some(colors) => palette::cycle3(colors, t),
-            None => palette::sample(palette::ALCHEMY, t.rem_euclid(1.0)),
-        };
+        let color_at = |t: f32| palette::paint(&custom, t);
 
         let inner = f.min_dim() * 0.09;
         let max_len = f.min_dim() * 0.42;
-        let amp = f.cfg.corona_amplitude * f.cfg.sensitivity.max(0.0) / 1.5;
+        let amp = f.cfg.corona_amplitude * f.sens();
         let flare = kick * f.cfg.corona_flare;
         let rot = f.time * f.cfg.corona_speed * TAU * 0.1;
         // Fogonazo del núcleo: un disco dorado que late con los graves.
@@ -1215,14 +1179,8 @@ impl FxState {
             let tip_r = inner + len;
             push_tri(
                 out,
-                (
-                    cx + (ang - half).cos() * inner,
-                    cy + (ang - half).sin() * inner,
-                ),
-                (
-                    cx + (ang + half).cos() * inner,
-                    cy + (ang + half).sin() * inner,
-                ),
+                (cx + (ang - half).cos() * inner, cy + (ang - half).sin() * inner),
+                (cx + (ang + half).cos() * inner, cy + (ang + half).sin() * inner),
                 (cx + ang.cos() * tip_r, cy + ang.sin() * tip_r),
                 base,
                 base,
@@ -1261,7 +1219,7 @@ impl FxState {
         let (cx, cy) = f.center();
         let kick = self.kick;
         let custom = palette::custom(f.cfg);
-        let amp = f.cfg.spike_amplitude * f.cfg.sensitivity.max(0.0) / 1.5;
+        let amp = f.cfg.spike_amplitude * f.sens();
 
         // Bass Spin: el giro base acelera con los graves.
         self.spike_angle +=
@@ -1289,10 +1247,7 @@ impl FxState {
             push_segment(
                 out,
                 (cx + ang.cos() * inner, cy + ang.sin() * inner),
-                (
-                    cx + ang.cos() * (inner + len),
-                    cy + ang.sin() * (inner + len),
-                ),
+                (cx + ang.cos() * (inner + len), cy + ang.sin() * (inner + len)),
                 c,
                 tip,
                 (f.cfg.line_width * f.ppp).max(0.8),
@@ -1306,13 +1261,7 @@ impl FxState {
                 None => hsl_to_rgb((0.22 + self.hue).rem_euclid(1.0), 0.9, 0.49),
             };
             let core = scale_rgb(core_rgb, 0.6 + 1.3 * kick);
-            push_disc(
-                out,
-                (cx, cy),
-                f.min_dim() * 0.05 * (0.4 + 0.6 * kick),
-                core,
-                14,
-            );
+            push_disc(out, (cx, cy), f.min_dim() * 0.05 * (0.4 + 0.6 * kick), core, 14);
         }
 
         let frames = self.frames();
@@ -1383,19 +1332,13 @@ impl FxState {
             let az = golden * i as f32;
             let mut s = [r * az.cos(), r * az.sin(), z];
             // Corrida al azar sobre el plano tangente de la semilla.
-            let t0 = if s[2].abs() < 0.9 {
-                [0.0, 0.0, 1.0]
-            } else {
-                [1.0, 0.0, 0.0]
-            };
+            let t0 = if s[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
             let mut t1 = [
                 s[1] * t0[2] - s[2] * t0[1],
                 s[2] * t0[0] - s[0] * t0[2],
                 s[0] * t0[1] - s[1] * t0[0],
             ];
-            let n1 = (t1[0] * t1[0] + t1[1] * t1[1] + t1[2] * t1[2])
-                .sqrt()
-                .max(1e-6);
+            let n1 = (t1[0] * t1[0] + t1[1] * t1[1] + t1[2] * t1[2]).sqrt().max(1e-6);
             t1 = [t1[0] / n1, t1[1] / n1, t1[2] / n1];
             let t2 = [
                 s[1] * t1[2] - s[2] * t1[1],
@@ -1434,8 +1377,7 @@ impl FxState {
         let d_fall = 1.15 * r_ad;
 
         self.sphere_nodes.clear();
-        self.sphere_nodes
-            .reserve((lon_eq * rows as f32 * 0.7) as usize);
+        self.sphere_nodes.reserve((lon_eq * rows as f32 * 0.7) as usize);
         let mut prev_start: usize = 0;
         let mut prev_n: usize = 0;
         for j in 0..rows {
@@ -1528,9 +1470,6 @@ impl FxState {
     }
 
     fn sphere(&mut self, out: &mut Vec<Vertex>, f: &Frame<'_>) -> FeedbackParams {
-        // La nube es compartida con Gravedad: al volver a Esfera se
-        // rearma la bandera para que aquélla limpie picos y resortes.
-        self.pull_fresh = false;
         let rings = f.cfg.sphere_rings.max(4) as usize;
         resample_bands(&f.analysis.bands, rings, &mut self.bands);
         if self.bands.len() < rings {
@@ -1552,17 +1491,14 @@ impl FxState {
         let level = f.analysis.level.clamp(0.0, 1.0);
         let cfg = f.cfg;
         let custom = palette::custom(cfg);
-        let color_at = |t: f32| match &custom {
-            Some(colors) => palette::cycle3(colors, t),
-            None => palette::sample(palette::ALCHEMY, t.rem_euclid(1.0)),
-        };
+        let color_at = |t: f32| palette::paint(&custom, t);
 
         self.sphere_ry += self.dt * cfg.sphere_speed * 0.9;
         self.sphere_rx += self.dt * cfg.sphere_speed * 0.4;
         let base_r = f.min_dim() * 0.30;
         // Ganancia interna de la deformación: montañas grandes sin tocar
         // la sensibilidad (el slider sigue escalando encima de esto).
-        let amp = cfg.sphere_bulge * cfg.sensitivity.max(0.0) / 1.5 * 3.2;
+        let amp = cfg.sphere_bulge * f.sens() * 3.2;
         // Montaña del modo pulso: la falda nace del tamaño del parche
         // (hasta la frontera de la zona, ~1.25 radios, ya ondulada por las
         // ondas de borde) y de ahí seis escalones se hacen más pequeños
@@ -1590,12 +1526,9 @@ impl FxState {
         // en el 25% final para que el escalón se note de veras.
         const STAIR: [f32; 7] = [1.0, 0.80, 0.62, 0.46, 0.32, 0.20, 0.10];
         let energy = |n: &SphereNode| {
-            let e_mix = n
-                .mix_w
-                .iter()
-                .zip(n.mix_band)
-                .fold(0.0_f32, |acc, (w, b)| acc + w * bands[b]);
-            if cfg.sphere_mode != 1 {
+            let e_mix =
+                n.mix_w.iter().zip(n.mix_band).fold(0.0_f32, |acc, (w, b)| acc + w * bands[b]);
+            if cfg.preset != VisualPreset::SpherePulse {
                 return e_mix;
             }
             let u = ((n.dn * r_ad - tip) / reach).clamp(0.0, 1.0) * 6.0;
@@ -1708,24 +1641,8 @@ impl FxState {
                 .min(2.6);
             let c = scale_rgb(p.rgb, k);
             let s = (dot * p.persp).max(0.5);
-            push_tri(
-                out,
-                (p.x - s, p.y - s),
-                (p.x + s, p.y - s),
-                (p.x + s, p.y + s),
-                c,
-                c,
-                c,
-            );
-            push_tri(
-                out,
-                (p.x - s, p.y - s),
-                (p.x + s, p.y + s),
-                (p.x - s, p.y + s),
-                c,
-                c,
-                c,
-            );
+            push_tri(out, (p.x - s, p.y - s), (p.x + s, p.y - s), (p.x + s, p.y + s), c, c, c);
+            push_tri(out, (p.x - s, p.y - s), (p.x + s, p.y + s), (p.x - s, p.y + s), c, c, c);
         }
 
         let frames = self.frames();
@@ -1777,8 +1694,7 @@ impl FxState {
         self.sphere_links = links.round() as u32;
 
         self.sphere_nodes.clear();
-        self.sphere_nodes
-            .reserve((lon_eq * rows as f32 * 0.7) as usize);
+        self.sphere_nodes.reserve((lon_eq * rows as f32 * 0.7) as usize);
         let mut prev_start: usize = 0;
         let mut prev_n: usize = 0;
         for j in 0..rows {
@@ -1831,20 +1747,6 @@ impl FxState {
             self.build_pull(density);
             self.sphere_key = key;
         }
-        if !self.pull_fresh {
-            // Al entrar a la escena: picos fuera y resortes a reposo (los
-            // nodos pueden venir inflados desde Esfera).
-            self.pull_fresh = true;
-            self.peaks.clear();
-            self.pull_hue = self.hue;
-            self.pull_hue_to = self.hue;
-            for n in &mut self.sphere_nodes {
-                n.dr = 0.0;
-                n.vdr = 0.0;
-                n.ts = [0.0; 3];
-                n.fe = 0.0;
-            }
-        }
 
         // --- Nacen picos: en cada golpe, una dirección uniforme al azar
         // (método de Marsaglia) con la fuerza del golpe. Se apilan hasta
@@ -1879,16 +1781,13 @@ impl FxState {
             // Cada golpe viste a la malla de un color nuevo: un paso de
             // ángulo áureo por la paleta, sin repetir tono rápido.
             self.pull_hue_to += 0.618;
-            self.peaks.push(Peak {
-                dir,
-                born: f.time,
-                amp,
-            });
+            self.peaks.push(Peak { dir, born: f.time, amp });
         }
         while self.peaks.len() > max_peaks {
             self.peaks.remove(0);
         }
-        self.peaks.retain(|p| f.time - p.born < PEAK_LIFE);
+        // Una edad negativa es un reloj reiniciado: ese pico ya no vale.
+        self.peaks.retain(|p| (0.0..PEAK_LIFE).contains(&(f.time - p.born)));
         let peaks = self.peaks.clone();
 
         let (cx, cy) = f.center();
@@ -1896,10 +1795,7 @@ impl FxState {
         let kick = self.kick;
         let cfg = f.cfg;
         let custom = palette::custom(cfg);
-        let color_at = |t: f32| match &custom {
-            Some(colors) => palette::cycle3(colors, t),
-            None => palette::sample(palette::ALCHEMY, t.rem_euclid(1.0)),
-        };
+        let color_at = |t: f32| palette::paint(&custom, t);
         // La malla entera cuelga de un solo color: el tono salta en cada
         // golpe y lo alcanza con un fundido corto (~0.2 s); ya no se mezcla
         // hacia el opuesto, la energía del jalón solo enciende brillo.
@@ -1912,8 +1808,8 @@ impl FxState {
         let (sin_ry, cos_ry) = self.sphere_ry.sin_cos();
         let base_r = f.min_dim() * cfg.pull_radius * (1.0 + 0.04 * level);
         // Ganancia del estiramiento: la misma escala de Esfera; el ajuste
-        // "tirón" gradúa cuánto levanta cada golpe.
-        let amp = cfg.sphere_bulge * cfg.sensitivity.max(0.0) / 1.5 * 3.2;
+        // "altura del pico" gradúa cuánto levanta cada golpe.
+        let amp = cfg.sphere_bulge * f.sens() * 3.2;
         let slide_k = cfg.pull_slide.clamp(0.0, 1.5);
         // Agudeza del pico: "ancho de punta" 0.1 = aguja, 1.2 = montaña.
         // El exponente crece en curva exponencial (de 8 a 64) en vez de
@@ -1951,11 +1847,8 @@ impl FxState {
                 field += w * ca.powi(k_s);
                 // Tangente hacia el pico: la parte de su dirección que no
                 // es radial respecto de este punto, normalizada.
-                let (tx, ty, tz) = (
-                    pk.dir[0] - ca * p[0],
-                    pk.dir[1] - ca * p[1],
-                    pk.dir[2] - ca * p[2],
-                );
+                let (tx, ty, tz) =
+                    (pk.dir[0] - ca * p[0], pk.dir[1] - ca * p[1], pk.dir[2] - ca * p[2]);
                 let tl = (tx * tx + ty * ty + tz * tz).sqrt().max(1e-4);
                 let w2 = w * ca.powi(k_g);
                 slide[0] += tx / tl * w2;
@@ -2003,14 +1896,8 @@ impl FxState {
             }
         }
         let lean_k = 0.06 * best.min(1.5);
-        let (lx, lz) = (
-            lean[0] * cos_ry + lean[2] * sin_ry,
-            -lean[0] * sin_ry + lean[2] * cos_ry,
-        );
-        let (ly, _) = (
-            lean[1] * cos_rx - lz * sin_rx,
-            lean[1] * sin_rx + lz * cos_rx,
-        );
+        let (lx, lz) = (lean[0] * cos_ry + lean[2] * sin_ry, -lean[0] * sin_ry + lean[2] * cos_ry);
+        let (ly, _) = (lean[1] * cos_rx - lz * sin_rx, lean[1] * sin_rx + lz * cos_rx);
         let lean_x = lx * base_r * lean_k;
         let lean_y = ly * base_r * lean_k;
 
@@ -2139,24 +2026,8 @@ impl FxState {
                 }
                 let c = scale_rgb(base, 1.6 + 0.9 * p.e);
                 let s = (dot * 0.4 * p.persp).max(0.4);
-                push_tri(
-                    out,
-                    (p.x - s, p.y - s),
-                    (p.x + s, p.y - s),
-                    (p.x + s, p.y + s),
-                    c,
-                    c,
-                    c,
-                );
-                push_tri(
-                    out,
-                    (p.x - s, p.y - s),
-                    (p.x + s, p.y + s),
-                    (p.x - s, p.y + s),
-                    c,
-                    c,
-                    c,
-                );
+                push_tri(out, (p.x - s, p.y - s), (p.x + s, p.y - s), (p.x + s, p.y + s), c, c, c);
+                push_tri(out, (p.x - s, p.y - s), (p.x + s, p.y + s), (p.x - s, p.y + s), c, c, c);
             }
         } else {
             // Red: los enlaces se tensan con la diferencia de estiramiento
@@ -2203,24 +2074,8 @@ impl FxState {
                         .min(2.6);
                 let c = scale_rgb(p.rgb, k);
                 let s = (dot * p.persp).max(0.5);
-                push_tri(
-                    out,
-                    (p.x - s, p.y - s),
-                    (p.x + s, p.y - s),
-                    (p.x + s, p.y + s),
-                    c,
-                    c,
-                    c,
-                );
-                push_tri(
-                    out,
-                    (p.x - s, p.y - s),
-                    (p.x + s, p.y + s),
-                    (p.x - s, p.y + s),
-                    c,
-                    c,
-                    c,
-                );
+                push_tri(out, (p.x - s, p.y - s), (p.x + s, p.y - s), (p.x + s, p.y + s), c, c, c);
+                push_tri(out, (p.x - s, p.y - s), (p.x + s, p.y + s), (p.x - s, p.y + s), c, c, c);
             }
         }
 
@@ -2249,11 +2104,7 @@ impl FxState {
     fn plen_pair(&self, a: [f32; 3], b: [f32; 3], t: f32, period: f32, cycle: f32) -> [f32; 3] {
         let u = (t / period.max(0.1) * cycle).fract();
         let tri = if u < 0.5 { u * 2.0 } else { 2.0 - u * 2.0 };
-        [
-            a[0] + (b[0] - a[0]) * tri,
-            a[1] + (b[1] - a[1]) * tri,
-            a[2] + (b[2] - a[2]) * tri,
-        ]
+        [a[0] + (b[0] - a[0]) * tri, a[1] + (b[1] - a[1]) * tri, a[2] + (b[2] - a[2]) * tri]
     }
 
     fn plenoptic(&mut self, out: &mut Vec<Vertex>, f: &Frame<'_>) -> FeedbackParams {
@@ -2264,6 +2115,9 @@ impl FxState {
         let custom = palette::custom(f.cfg);
         let wave = &f.analysis.waveform;
         let n = wave.len();
+        if n < 2 {
+            return self.feedback(f.cfg.fx_trail);
+        }
         let hw = (f.cfg.line_width * f.ppp * 0.9).max(0.8);
         // El original usa los dos canales; nuestro análisis es mono, así que
         // el segundo trazo lee la onda invertida.
@@ -2272,7 +2126,12 @@ impl FxState {
             if flip { -v } else { v }
         };
 
-        match f.cfg.plen_mode {
+        let mode = match f.cfg.preset {
+            VisualPreset::PlenLines => 1,
+            VisualPreset::PlenBars => 2,
+            _ => 0,
+        };
+        match mode {
             0 => {
                 // Círculos ahumados: dos pares de círculos de onda.
                 let c1 = match &custom {
@@ -2282,7 +2141,7 @@ impl FxState {
                         [1.0, 1.0, 0.0],
                         f.time,
                         120.0,
-                        f.cfg.plen_cycle,
+                        f.cfg.color_cycle,
                     ),
                 };
                 let c2 = match &custom {
@@ -2292,7 +2151,7 @@ impl FxState {
                         [1.0, 0.63, 0.0],
                         f.time,
                         112.64,
-                        f.cfg.plen_cycle,
+                        f.cfg.color_cycle,
                     ),
                 };
                 for (xf, color, flip) in [(0.35_f32, c1, false), (0.65_f32, c2, true)] {
@@ -2347,7 +2206,7 @@ impl FxState {
                     Some(colors) => palette::cycle3(colors, self.hue + 0.5),
                     None => [0.0, 0.2, 1.0],
                 };
-                let amp_l = h * 0.25 * f.cfg.sensitivity.max(0.0) / 1.5;
+                let amp_l = h * 0.25 * f.sens();
                 for (yf, color, flip) in [
                     (0.375_f32, orange, false),
                     (0.385, orange, false),
@@ -2383,7 +2242,7 @@ impl FxState {
                 resample_bands(&f.analysis.bands, bars, &mut self.bands);
                 let bw = w / bars as f32;
                 for i in 0..bars {
-                    let v = self.bands[i].clamp(0.0, 1.0);
+                    let v = self.bands.get(i).copied().unwrap_or(0.0);
                     let bh = v * h * 0.45;
                     let x0 = i as f32 * bw;
                     let (c0, c1) = match &custom {
@@ -2437,20 +2296,25 @@ impl FxState {
 
     fn attractor(&mut self, out: &mut Vec<Vertex>, f: &Frame<'_>) -> FeedbackParams {
         resample_bands(&f.analysis.bands, 3, &mut self.bands);
+        if self.bands.len() < 3 {
+            return self.feedback(f.cfg.fx_trail);
+        }
         let (bass, mid) = (self.bands[0], self.bands[1]);
         let kick = self.kick;
         let level = f.analysis.level.clamp(0.0, 1.0);
         let (cx, cy) = f.center();
         let custom = palette::custom(f.cfg);
-        let color_at = |t: f32| match &custom {
-            Some(colors) => palette::cycle3(colors, t),
-            None => palette::sample(palette::ALCHEMY, t.rem_euclid(1.0)),
-        };
+        let color_at = |t: f32| palette::paint(&custom, t);
 
         // Selector de sistema: cada uno trae su dinámica, su paso de
         // integración, su centro y su escala en pantalla. El slider «caos»
         // estira el parámetro crítico de cada uno y los graves lo empujan.
-        let system = f.cfg.attractor_system.min(3);
+        let system = match f.cfg.preset {
+            VisualPreset::Rossler => 1,
+            VisualPreset::Aizawa => 2,
+            VisualPreset::Thomas => 3,
+            _ => 0,
+        };
         let trails = f.cfg.attractor_trails.clamp(1, 3) as usize;
         // Semillas desfasadas: el caos las separa y se trenzan solas.
         let seeds: Vec<[f32; 3]> = (0..trails)
@@ -2469,73 +2333,68 @@ impl FxState {
             self.att_p = seeds.clone();
             self.att_tail = (0..trails).map(|_| Vec::with_capacity(400)).collect();
         }
-        let (deriv, h, center_z, scale_f): (Box<dyn Fn([f32; 3]) -> [f32; 3]>, f32, f32, f32) =
-            match system {
-                // Rössler: espiral plana que sube y cae en cascada.
-                1 => {
-                    let c =
-                        (3.5 + (f.cfg.attractor_rho - 20.0) * 0.08 + bass * 0.4).clamp(2.5, 8.4);
-                    (
-                        Box::new(move |p: [f32; 3]| -> [f32; 3] {
-                            [-p[1] - p[2], p[0] + 0.2 * p[1], 0.2 + p[2] * (p[0] - c)]
-                        }),
-                        0.012,
-                        4.0,
-                        0.030,
-                    )
-                }
-                // Aizawa: un toro que se deshace hacia su centro.
-                2 => {
-                    let d = (f.cfg.attractor_rho * 0.125 + bass * 0.25).min(4.5);
-                    (
-                        Box::new(move |p: [f32; 3]| -> [f32; 3] {
-                            [
-                                (p[2] - 0.7) * p[0] - d * p[1],
-                                d * p[0] + (p[2] - 0.7) * p[1],
-                                0.6 + 0.95 * p[2]
-                                    - p[2] * p[2] * p[2] / 3.0
-                                    - (p[0] * p[0] + p[1] * p[1]) * (1.0 + 0.25 * p[2])
-                                    + 0.1 * p[2] * p[0] * p[0] * p[0],
-                            ]
-                        }),
-                        0.008,
-                        0.5,
-                        0.16,
-                    )
-                }
-                // Thomas: senos entrelazados, giro lentísimo y sinuoso.
-                3 => {
-                    let b = (0.32 - f.cfg.attractor_rho * 0.004 - bass * 0.01).max(0.08);
-                    (
-                        Box::new(move |p: [f32; 3]| -> [f32; 3] {
-                            [
-                                p[1].sin() - b * p[0],
-                                p[2].sin() - b * p[1],
-                                p[0].sin() - b * p[2],
-                            ]
-                        }),
-                        0.02,
-                        0.0,
-                        0.075,
-                    )
-                }
-                // Lorenz (por defecto): la mariposa clásica.
-                _ => {
-                    let rho = f.cfg.attractor_rho + bass * 3.0;
-                    (
-                        Box::new(move |p: [f32; 3]| -> [f32; 3] {
-                            [
-                                10.0 * (p[1] - p[0]),
-                                p[0] * (rho - p[2]) - p[1],
-                                p[0] * p[1] - 8.0 / 3.0 * p[2],
-                            ]
-                        }),
-                        0.004,
-                        25.0,
-                        0.016,
-                    )
-                }
-            };
+        type Deriv = Box<dyn Fn([f32; 3]) -> [f32; 3]>;
+        let (deriv, h, center_z, scale_f): (Deriv, f32, f32, f32) = match system {
+            // Rössler: espiral plana que sube y cae en cascada.
+            1 => {
+                let c = (f.cfg.rossler_c + bass * 0.4).clamp(2.5, 8.4);
+                (
+                    Box::new(move |p: [f32; 3]| -> [f32; 3] {
+                        [-p[1] - p[2], p[0] + 0.2 * p[1], 0.2 + p[2] * (p[0] - c)]
+                    }),
+                    0.012,
+                    4.0,
+                    0.030,
+                )
+            }
+            // Aizawa: un toro que se deshace hacia su centro.
+            2 => {
+                let d = (f.cfg.aizawa_d + bass * 0.25).min(4.5);
+                (
+                    Box::new(move |p: [f32; 3]| -> [f32; 3] {
+                        [
+                            (p[2] - 0.7) * p[0] - d * p[1],
+                            d * p[0] + (p[2] - 0.7) * p[1],
+                            0.6 + 0.95 * p[2]
+                                - p[2] * p[2] * p[2] / 3.0
+                                - (p[0] * p[0] + p[1] * p[1]) * (1.0 + 0.25 * p[2])
+                                + 0.1 * p[2] * p[0] * p[0] * p[0],
+                        ]
+                    }),
+                    0.008,
+                    0.5,
+                    0.16,
+                )
+            }
+            // Thomas: senos entrelazados, giro lentísimo y sinuoso.
+            3 => {
+                let b = (f.cfg.thomas_b - bass * 0.01).max(0.08);
+                (
+                    Box::new(move |p: [f32; 3]| -> [f32; 3] {
+                        [p[1].sin() - b * p[0], p[2].sin() - b * p[1], p[0].sin() - b * p[2]]
+                    }),
+                    0.02,
+                    0.0,
+                    0.075,
+                )
+            }
+            // Lorenz (por defecto): la mariposa clásica.
+            _ => {
+                let rho = f.cfg.lorenz_rho + bass * 3.0;
+                (
+                    Box::new(move |p: [f32; 3]| -> [f32; 3] {
+                        [
+                            10.0 * (p[1] - p[0]),
+                            p[0] * (rho - p[2]) - p[1],
+                            p[0] * p[1] - 8.0 / 3.0 * p[2],
+                        ]
+                    }),
+                    0.004,
+                    25.0,
+                    0.016,
+                )
+            }
+        };
 
         // En el golpe el atractor salta de tono y recibe un empujón: la
         // trayectoria se descarrila un instante y el caos vuelve a tejerla.
@@ -2564,17 +2423,18 @@ impl FxState {
         }
 
         // Integración (Runge-Kutta 2) de todas las trayectorias.
-        let steps = ((f.cfg.attractor_speed * 5.0).round() as usize).clamp(0, 20);
+        // 5 pasos por cuadro de 60 fps, con la fracción acumulada: la
+        // velocidad no depende de la tasa de refresco.
+        self.att_steps += f.cfg.attractor_speed.max(0.0) * 5.0 * self.frames();
+        let steps = (self.att_steps.floor() as usize).min(40);
+        self.att_steps = (self.att_steps - steps as f32).min(1.0);
         let cap = 380;
         for _ in 0..steps {
             for pi in 0..self.att_p.len() {
                 let p = self.att_p[pi];
                 let k1 = deriv(p);
-                let mid_p = [
-                    p[0] + k1[0] * h * 0.5,
-                    p[1] + k1[1] * h * 0.5,
-                    p[2] + k1[2] * h * 0.5,
-                ];
+                let mid_p =
+                    [p[0] + k1[0] * h * 0.5, p[1] + k1[1] * h * 0.5, p[2] + k1[2] * h * 0.5];
                 let k2 = deriv(mid_p);
                 let np = [p[0] + k2[0] * h, p[1] + k2[1] * h, p[2] + k2[2] * h];
                 if np[0].is_finite() && np[1].is_finite() && np[2].is_finite() {
@@ -2604,11 +2464,7 @@ impl FxState {
             let (x, y) = (p[0] * cos_y - p[1] * sin_y, p[0] * sin_y + p[1] * cos_y);
             // Perspectiva leve: la profundidad es el eje Y girado.
             let persp = 2.0 / (2.0 + y / depth_d).max(0.4);
-            (
-                cx + x * scale * persp,
-                cy - (p[2] - center_z) * scale * persp,
-                persp,
-            )
+            (cx + x * scale * persp, cy - (p[2] - center_z) * scale * persp, persp)
         };
         let hw = (f.cfg.line_width * f.ppp).max(0.7);
         // Solo Lorenz tiene la simetría de la mariposa: el espejo dibuja
@@ -2663,7 +2519,7 @@ fn remap_trail(trail: f32, lo: f32, hi: f32) -> f32 {
 
 /// Paleta `base → mid → high` con los colores personalizados del preset.
 fn custom_wmp(cfg: &VisualCfg) -> Option<([f32; 3], [f32; 3], [f32; 3])> {
-    palette::custom(cfg).map(|[a, b, c]| (srgb_to_linear(a), srgb_to_linear(b), srgb_to_linear(c)))
+    palette::custom(cfg).map(|[a, b, c]| (a, b, c))
 }
 
 /// Paletas de las visualizaciones Ambience de WMP.
@@ -2686,25 +2542,13 @@ fn wmp_palette(hue: f32, style: PaletteStyle) -> ([f32; 3], [f32; 3], [f32; 3]) 
             hsl_to_rgb((h + 0.5).rem_euclid(1.0), 0.75, 0.63),
             hsl_to_rgb((h + 0.5).rem_euclid(1.0), 1.0, 0.97),
         ),
-        PaletteStyle::Mono => (
-            hsl_to_rgb(h, 0.48, 0.19),
-            hsl_to_rgb(h, 0.3, 0.6),
-            hsl_to_rgb(h, 0.6, 0.91),
-        ),
+        PaletteStyle::Mono => {
+            (hsl_to_rgb(h, 0.48, 0.19), hsl_to_rgb(h, 0.3, 0.6), hsl_to_rgb(h, 0.6, 0.91))
+        }
     };
-    (
-        srgb_to_linear(base),
-        srgb_to_linear(mid),
-        srgb_to_linear(high),
-    )
+    (srgb_to_linear(base), srgb_to_linear(mid), srgb_to_linear(high))
 }
 
 fn srgb_to_linear(c: [f32; 3]) -> [f32; 3] {
-    c.map(|v| {
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    })
+    c.map(palette::srgb_to_linear)
 }

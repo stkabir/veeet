@@ -42,12 +42,25 @@ jobs:
           cd dist
           sha256sum Veeet-x64.exe > Veeet-x64.exe.sha256
 
+      # Con el secreto VEEET_SIGNING_KEY configurado, firma el exe (ver
+      # examples/sign.rs y SIGNING_PUBLIC_KEY en src/update.rs).
+      - name: Firmar
+        shell: bash
+        env:
+          VEEET_SIGNING_KEY: ${{ secrets.VEEET_SIGNING_KEY }}
+        run: |
+          if [ -n "$VEEET_SIGNING_KEY" ]; then
+            cargo run --release --locked --example sign -- sign dist/Veeet-x64.exe
+          else
+            echo "Sin VEEET_SIGNING_KEY: el Release va sin firma"
+          fi
+
       - name: Publicar Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${GITHUB_REF_NAME}" \
-            dist/Veeet-x64.exe dist/Veeet-x64.exe.sha256 \
+            dist/* \
             --title "Veeet ${GITHUB_REF_NAME#v}" \
             --generate-notes

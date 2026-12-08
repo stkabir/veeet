@@ -21,6 +21,15 @@ const REPO: &str = "stkabir/veeet";
 const ASSET_NAME: &str = "Veeet-x64.exe";
 const NEW_NAME: &str = "Veeet.new.exe";
 const OLD_NAME: &str = "Veeet.old.exe";
+/// Firma ed25519 del SHA-256 del exe, publicada junto a él.
+const SIG_NAME: &str = "Veeet-x64.exe.sig";
+/// Clave pública (hex) con la que se firman los Releases. Mientras sea
+/// `None` solo se comprueba el SHA-256. Para activarla: `cargo run --example
+/// sign -- keygen`, la privada como secreto `VEEET_SIGNING_KEY` en GitHub y
+/// la pública aquí. Con la clave puesta, un Release sin firma no se instala.
+const SIGNING_PUBLIC_KEY: Option<&str> = None;
+/// Tope de la descarga: el exe pesa unos pocos MB.
+const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
 /// Argumento con el que el proceso nuevo espera a que salga el anterior.
 pub const WAIT_PID_ARG: &str = "--wait-pid";
 
@@ -31,6 +40,8 @@ pub struct Release {
     pub version: String,
     url: String,
     sha256: String,
+    /// Firma en hex, si la clave pública está configurada.
+    signature: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +74,12 @@ pub struct Updater {
     restart: Arc<AtomicBool>,
 }
 
+impl Default for Updater {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Updater {
     pub fn new() -> Self {
         Self {
@@ -72,10 +89,7 @@ impl Updater {
     }
 
     pub fn state(&self) -> UpdateState {
-        self.state
-            .lock()
-            .map(|s| s.clone())
-            .unwrap_or(UpdateState::Idle)
+        self.state.lock().map(|s| s.clone()).unwrap_or(UpdateState::Idle)
     }
 
     /// El reemplazo terminó y el proceso nuevo ya se lanzó: hay que cerrar.
@@ -174,10 +188,7 @@ fn wait_for_pid(pid: u32) {
 }
 
 fn exe_dir() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()?
-        .parent()
-        .map(Path::to_path_buf)
+    std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
 }
 
 fn agent(timeout: Duration) -> ureq::Agent {
@@ -191,7 +202,7 @@ fn agent(timeout: Duration) -> ureq::Agent {
 fn api_url() -> String {
     // Solo en debug: apunta a un Release de prueba.
     #[cfg(debug_assertions)]
-    if let Some(url) = crate::app::env_var("UPDATE_URL") {
+    if let Some(url) = crate::config::env_var("UPDATE_URL") {
         return url;
     }
     format!("https://api.github.com/repos/{REPO}/releases/latest")
@@ -215,11 +226,7 @@ fn fetch_latest() -> Result<Option<Release>> {
         .find(|a| a.name == ASSET_NAME)
         .ok_or_else(|| anyhow!("el Release {} no trae {ASSET_NAME}", api.tag_name))?;
 
-    let sha256 = match asset
-        .digest
-        .as_deref()
-        .and_then(|d| d.strip_prefix("sha256:"))
-    {
+    let sha256 = match asset.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")) {
         Some(hex) => hex.to_string(),
         None => {
             let sum_name = format!("{ASSET_NAME}.sha256");
@@ -228,25 +235,37 @@ fn fetch_latest() -> Result<Option<Release>> {
                 .iter()
                 .find(|a| a.name == sum_name)
                 .ok_or_else(|| anyhow!("el Release {} no trae SHA-256", api.tag_name))?;
-            let text = agent
-                .get(&sum.browser_download_url)
-                .call()?
-                .body_mut()
-                .read_to_string()?;
-            text.split_whitespace()
-                .next()
-                .unwrap_or_default()
-                .to_string()
+            let text = agent.get(&sum.browser_download_url).call()?.body_mut().read_to_string()?;
+            text.split_whitespace().next().unwrap_or_default().to_string()
         }
     };
     if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         bail!("SHA-256 inválido en el Release {}", api.tag_name);
     }
+    // Solo se descarga de los Releases del repo, nunca de otro host.
+    let allowed = format!("https://github.com/{REPO}/releases/download/");
+    if !cfg!(debug_assertions) && !asset.browser_download_url.starts_with(&allowed) {
+        bail!("URL de descarga inesperada: {}", asset.browser_download_url);
+    }
+
+    let signature = match SIGNING_PUBLIC_KEY {
+        None => None,
+        Some(_) => {
+            let sig = api
+                .assets
+                .iter()
+                .find(|a| a.name == SIG_NAME)
+                .ok_or_else(|| anyhow!("el Release {} no trae firma", api.tag_name))?;
+            let text = agent.get(&sig.browser_download_url).call()?.body_mut().read_to_string()?;
+            Some(text.trim().to_string())
+        }
+    };
 
     Ok(Some(Release {
         version: api.tag_name.trim_start_matches('v').to_string(),
         url: asset.browser_download_url.clone(),
         sha256: sha256.to_ascii_lowercase(),
+        signature,
     }))
 }
 
@@ -306,10 +325,15 @@ fn download_verified(release: &Release, dest: &Path) -> Result<()> {
     let mut file = std::fs::File::create(dest).context("creando el archivo temporal")?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
     loop {
         let n = reader.read(&mut buf)?;
         if n == 0 {
             break;
+        }
+        total += n as u64;
+        if total > MAX_DOWNLOAD {
+            bail!("la descarga pasa de {MAX_DOWNLOAD} bytes");
         }
         hasher.update(&buf[..n]);
         file.write_all(&buf[..n])?;
@@ -317,23 +341,56 @@ fn download_verified(release: &Release, dest: &Path) -> Result<()> {
     file.flush()?;
     drop(file);
 
-    let got = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    let digest = hasher.finalize();
+    let got = digest.iter().map(|b| format!("{b:02x}")).collect::<String>();
     if got != release.sha256 {
-        bail!(
-            "SHA-256 no coincide (esperado {}, obtenido {got})",
-            release.sha256
-        );
+        bail!("SHA-256 no coincide (esperado {}, obtenido {got})", release.sha256);
+    }
+    if let Some(key) = SIGNING_PUBLIC_KEY {
+        let signature = release.signature.as_deref().context("falta la firma del Release")?;
+        verify_signature(key, &digest, signature)?;
     }
     Ok(())
+}
+
+/// La firma ed25519 `signature` (hex) del `digest` corresponde a `key` (hex).
+fn verify_signature(key: &str, digest: &[u8], signature: &str) -> Result<()> {
+    use ed25519_dalek::{Signature, VerifyingKey};
+    let key: [u8; 32] = unhex(key)?.try_into().map_err(|_| anyhow!("clave pública inválida"))?;
+    let sig: [u8; 64] = unhex(signature)?.try_into().map_err(|_| anyhow!("firma inválida"))?;
+    VerifyingKey::from_bytes(&key)
+        .context("clave pública inválida")?
+        .verify_strict(digest, &Signature::from_bytes(&sig))
+        .context("la firma del Release no es válida")
+}
+
+fn unhex(text: &str) -> Result<Vec<u8>> {
+    let text = text.trim();
+    if !text.len().is_multiple_of(2) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("hex inválido");
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(Into::into))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firma_valida_e_invalida() {
+        use ed25519_dalek::{Signer, SigningKey};
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let public: String =
+            key.verifying_key().as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let digest = [42u8; 32];
+        let sig: String = key.sign(&digest).to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        assert!(verify_signature(&public, &digest, &sig).is_ok());
+        assert!(verify_signature(&public, &[0u8; 32], &sig).is_err());
+        assert!(verify_signature(&public, &digest, "zz").is_err());
+    }
 
     #[test]
     fn compara_versiones() {

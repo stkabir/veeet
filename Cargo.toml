@@ -1,6 +1,6 @@
 [package]
 name = "veeet"
-version = "0.9.2"
+version = "0.9.3"
 authors = ["Stay True <https://staytruemx.com>"]
 homepage = "https://veeet.staytruemx.com"
 edition = "2024"
@@ -12,20 +12,21 @@ license = "GPL-3.0-or-later"
 anyhow = "1"
 bytemuck = { version = "1", features = ["derive"] }
 eframe = "0.37"
-env_logger = "0.11"
-global-hotkey = "0.10"
+env_logger = { version = "0.11", optional = true }
+global-hotkey = { version = "0.10", optional = true }
 log = "0.4"
-raw-window-handle = "0.6"
+raw-window-handle = { version = "0.6", optional = true }
 realfft = "3.5"
-rfd = "0.18"
+rfd = { version = "0.18", optional = true }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.10"
-sysinfo = "0.40"
+sha2 = { version = "0.10", optional = true }
+ed25519-dalek = { version = "2", optional = true }
+png = { version = "0.18", optional = true }
+sysinfo = { version = "0.40", optional = true }
 toml = "1.2"
-ureq = { version = "3", features = ["json"] }
-wasapi = "0.27"
-windows = { version = "0.62", features = [
+ureq = { version = "3", features = ["json"], optional = true }
+wasapi = { version = "0.27", optional = true }
+windows = { version = "0.62", optional = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
@@ -39,6 +40,39 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+# Test del render sin ventana.
+pollster = "1"
+# `examples/sign.rs keygen`.
+getrandom = "0.2"
+
+[features]
+default = ["editor"]
+# La app de Veeet. Sin él queda solo el núcleo (análisis, render y presets)
+# para usarlo como biblioteca: `default-features = false`.
+editor = [
+    "dep:ed25519-dalek",
+    "dep:env_logger",
+    "dep:global-hotkey",
+    "dep:png",
+    "dep:raw-window-handle",
+    "dep:rfd",
+    "dep:sha2",
+    "dep:sysinfo",
+    "dep:ureq",
+    "dep:wasapi",
+    "dep:windows",
+]
+
+[[example]]
+name = "sign"
+required-features = ["editor"]
+
+[[bin]]
+name = "veeet"
+path = "src/main.rs"
+required-features = ["editor"]
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

@@ -45,22 +45,20 @@ y doce recreaciones originales estilo Windows Media Player.
     fogonazo empuja la estela hacia afuera. El color recorre la rueda HSL.
   - **Espigas**: rayos desde el centro que giran con los graves (Bass Spin);
     el verde-lima clásico ahora recorre la rueda HSL.
-  - **Esfera**: wireframe lat/long que se hincha con el espectro (burbuja o
-    pulso).
+  - **Esfera burbuja** y **Esfera pulso**: wireframe lat/long que se hincha con
+    el espectro; el pulso sube cada zona como montaña con meseta.
   - **Gravedad**: esfera de picos, en una sola pieza y sin zonas — de un solo
     color que salta en cada golpe; nace un pico al azar que estira la
     superficie como espina y jala a los puntos cercanos hacia él; el más
     fuerte inclina a la esfera entera. Texturas: red de enlaces o membrana
     líquida.
-  - **Plenóptico**: recreación del Plenoptic de WMP (círculos/líneas/barras con
-    humo).
+  - **Plenóptico círculos**, **líneas** y **barras**: recreación del Plenoptic
+    de WMP, un preset por modo.
   - **Atractor**: un sistema caótico dibujándose en vivo (Lorenz, Rössler,
     Aizawa o Thomas) con estela y trayectorias que se trenzan.
   - Recreaciones estilo Windows Media Player: **Alquimia** (Alchemy), **Ambiente**
     (Ambience), **Scope**, **Niagara**, **Windmill** (Ambience · Niagara y Windmill)
     y **X Marca** (inspirada en X Marks the Spot).
-  - En el menú de escenas, **Esfera** y **Plenóptico** muestran una casilla por
-    variante para elegirlas sin entrar a ajustes.
 - **UnrealBloomPass real**: 5 mips, kernels personalizados de Vizz, high-pass,
   composición y mezcla aditiva.
 - Panel de ajustes rediseñado con tarjetas de preset, tipografía propia y pie fijo.
@@ -97,6 +95,19 @@ $env:VEEET_PRESET = "ring"
 El binario de release no abre consola. Para ver el HUD de diagnóstico y los logs usa
 el binario de desarrollo con `cargo run -- --debug`.
 
+### Como biblioteca
+
+Veeet es el editor de las escenas; otra app (Rust'n'Roll) las pinta con el núcleo
+del crate. Sin el feature `editor` quedan solo el análisis, el render y los presets,
+sin dependencias de Windows (WASAPI, atajos, actualizaciones):
+
+```toml
+veeet = { path = "../music-player", default-features = false }
+```
+
+`veeet::viz` reúne lo necesario: `Analyzer`, `WaveRenderer` y
+`preset::list(&preset::presets_dir())`, que lee las escenas sin escribir nada.
+
 ## Controles
 
 | Atajo | Acción |
@@ -109,6 +120,15 @@ el binario de desarrollo con `cargo run -- --debug`.
 | `Ctrl+Alt+D` | Mostrar/ocultar el HUD de diagnóstico |
 | `Ctrl+Alt+V` | Mostrar/ocultar la ventana |
 | `Ctrl+Alt+Q` | Guardar la configuración y salir |
+| `←` / `→` | Escena anterior / siguiente (con la ventana enfocada) |
+| `R` | Escena al azar |
+| Mantener `C` | Ver la escena con sus valores de fábrica (comparar) |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Deshacer / rehacer |
+| `Ctrl+S` | Guardar ya (todo se guarda solo al dejar de mover un ajuste) |
+
+Doble clic en el riel de un slider lo devuelve a su valor de fábrica. «Sorpréndeme»
+(pestaña de la escena) varía sus ajustes al azar; `Ctrl+Z` lo deshace. Las escenas
+propias guardan una miniatura (`user/<id>.png`) que viaja al exportarlas.
 
 También puedes abrir el menú con la **píldora de ajustes** en el borde derecho. El
 riel derecho muestra la escena activa y cuatro ajustes rápidos verticales; la
@@ -183,7 +203,7 @@ puedes cambiarlo en el archivo.
 ## Presets
 
 Cada preset guarda **todos** sus ajustes: luz, color, mosaico, estela, grosor y
-también la reacción al audio (ganancia, suavizado del espectro, sensibilidad a
+también la reacción al audio (suavizado del espectro, sensibilidad a
 golpes). No hay ajustes visuales globales, así que tocar un preset nunca cambia
 otro.
 
@@ -230,11 +250,9 @@ ambience_glow = 1.1
 exposure = 1.1
 
 # Reacción al audio
-gain = 1.0
 spectrum_smoothing = 0.8
 beat_sensitivity = 0.5
 smoothing = 0.95
-freq_influence = 1.0
 
 # Colores del motor: "original" o un degradado propio de 3 colores
 color_mode = "custom"
@@ -272,21 +290,23 @@ Ajustes propios de cada motor (además de los comunes de arriba):
 
 | Motor     | Ajustes |
 |-----------|---------|
-| Onda      | `sensitivity`, `glow`, `line_width`, `line_count`, `line_spacing`, `line_variation`, `variation_speed`, `camera_z`, `wave_width` |
-| Anillo    | `sensitivity`, `fx_glow`, `line_width`, `ring_radius` (hasta 1.5), `ring_inner`, `ring_amplitude`, `ring_bands` (1–16), `ring_rotation` (negativo gira al revés), `ring_trail`, `ring_flow`, `ring_steps` |
+| Onda      | `sensitivity`, `freq_influence`, `glow`, `line_width`, `line_count` y `variation_speed` (solo con variación > 0), `line_variation`, `camera_z`, `wave_width` |
+| Anillo    | `sensitivity`, `freq_influence`, `fx_glow`, `line_width`, `ring_radius` (hasta 1.5), `ring_inner`, `ring_amplitude`, `ring_bands` (1–16), `ring_rotation` (negativo gira al revés), `ring_trail`, `ring_flow`, `ring_steps` |
 | Alquimia  | `alchemy_trail`, `alchemy_speed`, `alchemy_complexity` (1–12), `alchemy_kaleido`, `alchemy_glow`, `alchemy_size`, `alchemy_particles`, `alchemy_star`, `alchemy_mode_time`, `alchemy_motion` |
 | Ambiente  | `ambience_speed`, `ambience_scale`, `ambience_glow`, `ambience_brightness`, `ambience_morph` (cuánto cambia de forma en cada golpe) |
-| Trazo     | `sensitivity`, `fx_glow`, `fx_trail`, `line_width`, `scope_height`, `scope_expand`, `scope_blur` |
-| Niagara   | `sensitivity`, `fx_glow`, `fx_trail`, `niagara_speed`, `niagara_emit`, `niagara_squeeze`, `niagara_steps`, `niagara_line`, `niagara_continuous` |
-| Molino    | `sensitivity`, `fx_glow`, `fx_trail`, `windmill_speed` (negativo gira al revés), `windmill_width` (0 pega las aspas), `windmill_join` (1 = las dos ondas van juntas, sin franja negra), `windmill_edge_lines`, `windmill_edge_gap`, `windmill_blur`, `windmill_amplitude` |
-| X Marca   | `sensitivity`, `fx_glow`, `fx_trail`, `line_width`, `xmarks_spin` (escala el giro del original; negativo al revés), `xmarks_amplitude` (¼ del alto por defecto), `xmarks_zoom` (empuje del líquido por cuadro), `xmarks_sparkles` (densidad de cruces en cada golpe) |
+| Trazo     | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `line_width`, `scope_height`, `scope_expand`, `scope_blur` |
+| Niagara   | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `niagara_speed`, `niagara_emit`, `niagara_squeeze`, `niagara_steps`, `niagara_line`, `niagara_continuous` |
+| Molino    | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `windmill_speed` (negativo gira al revés), `windmill_width` (0 pega las aspas), `windmill_join` (1 = las dos ondas van juntas, sin franja negra), `windmill_edge_lines`, `windmill_edge_gap`, `windmill_blur`, `windmill_amplitude` |
+| X Marca   | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `line_width`, `xmarks_spin` (escala el giro del original; negativo al revés), `xmarks_amplitude` (¼ del alto por defecto), `xmarks_zoom` (empuje del líquido por cuadro), `xmarks_sparkles` (densidad de cruces en cada golpe) |
 | Partículas | `fx_glow`, `fx_trail`, `particles_grid` (24–128 puntos en el lado corto; el tope total es de ~16 mil), `particles_tension` (regreso al reposo), `particles_shock` (onda de choque en cada golpe; 0 la apaga), `particles_size` (tamaño del punto), `particles_links` (líneas entre vecinos; solo con mallas chicas) |
-| Corona    | `sensitivity`, `fx_glow`, `fx_trail`, `line_width`, `corona_rays` (8–128), `corona_speed` (giro; negativo al revés), `corona_amplitude` (estiramiento), `corona_flare` (fogonazo en el golpe) |
+| Corona    | `sensitivity`, `fx_glow`, `fx_trail`, `corona_rays` (8–128), `corona_speed` (giro; negativo al revés), `corona_amplitude` (estiramiento), `corona_flare` (fogonazo en el golpe) |
 | Espigas   | `sensitivity`, `fx_glow`, `fx_trail`, `line_width`, `spike_rays` (8–128), `spike_speed` (giro; los graves lo aceleran), `spike_amplitude` |
-| Esfera    | `sensitivity`, `fx_glow`, `fx_trail`, `sphere_mode` (0 burbuja, 1 pulso), `sphere_rings` (6–20 zonas), `sphere_density` (0.3–2.5 densidad de puntos), `sphere_speed` (giro), `sphere_bulge` (0–2, montañas con los graves), `sphere_tip` (0.1–1.2 ancho de la meseta en pulso), `sphere_shuffle` (botón «barajear zonas» del panel: rearma zonas y bandas), `particles_size` (grosor de puntos y red) |
-| Gravedad  | `sensitivity`, `fx_glow`, `fx_trail`, `pull_radius` (0.15–0.6 radio de la esfera), `sphere_density` (0.3–2.5 densidad de puntos), `sphere_speed` (giro), `sphere_bulge` (0–2 «tirón», altura de los picos), `sphere_tip` (0.1 aguja – 1.2 montaña, agudeza del pico), `pull_peaks` (1–6 picos vivos a la vez), `pull_slide` (0–1.5 fuerza del jalón tangencial), `pull_texture` (0 red, 1 líquida), `particles_size` (grosor de puntos y red) |
-| Plenóptico | `sensitivity`, `fx_glow`, `fx_trail`, `line_width`, `plen_mode` (0 círculos, 1 líneas, 2 barras), `plen_cycle` (velocidad del ciclo de color) |
-| Atractor  | `fx_glow`, `fx_trail`, `attractor_system` (lorenz/rössler/aizawa/thomas), `attractor_trails` (1–3 colas), `attractor_speed` (pasos por frame), `attractor_rho` (caos, 20–60), `attractor_scale` (tamaño) |
+| Esfera burbuja / pulso | `sensitivity`, `fx_glow`, `fx_trail`, `sphere_rings` (6–20 zonas), `sphere_density` (0.3–2.5 densidad de puntos), `sphere_speed` (giro), `sphere_bulge` (0–2, montañas con los graves), `sphere_tip` (0.1–1.2 ancho de la meseta; solo en Esfera pulso), `sphere_shuffle` (botón «barajear zonas» del panel: rearma zonas y bandas), `particles_size` (grosor de puntos y red) |
+| Gravedad  | `sensitivity`, `fx_glow`, `fx_trail`, `pull_radius` (0.15–0.6 radio de la esfera), `sphere_density` (0.3–2.5 densidad de puntos), `sphere_speed` (giro), `sphere_bulge` (0–2 «altura del pico»), `sphere_tip` (0.1 aguja – 1.2 montaña, agudeza del pico), `pull_peaks` (1–6 picos vivos a la vez), `pull_slide` (0–1.5 fuerza del jalón tangencial), `pull_texture` (0 red, 1 líquida), `particles_size` (grosor de puntos y red) |
+| Plenóptico círculos / líneas / barras | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `line_width` (no en barras); la velocidad del ciclo de color es `color_cycle` |
+| Lorenz, Rössler, Aizawa, Thomas | `fx_glow`, `fx_trail`, `line_width`, `attractor_trails` (1–3 colas), `attractor_speed` (pasos por frame), `attractor_scale` (tamaño) y su caos propio: `lorenz_rho` (20–60), `rossler_c` (3–8), `aizawa_d` (2.5–4.5), `thomas_b` (0.08–0.30) |
+
+Las escenas guardadas con los motores `attractor`, `sphere` y `plenoptic` cargan como la variante que tenían.
 
 Los presets guardados con el motor `hurricane` (Huracán, retirado) cargan como
 Ambiente.
@@ -640,7 +660,7 @@ port MIT wmp-legacy-visualizers; sin código de Microsoft).
   Thomas (giro lento y sinuoso).
 - `attractor_trails` teje **1–3 trayectorias** con semillas desfasadas; el caos
   las trenza y cada una lleva su tono.
-- `attractor_rho` es el caos (20–60): los **graves lo estiran** y el atractor
+- El caos (`lorenz_rho`, `rossler_c`, `aizawa_d`, `thomas_b`): los **graves lo estiran** y el atractor
   respira con el bombo; el golpe **empuja la trayectoria** y salta de tono; los
   medios giran la cámara.
 - `attractor_speed` son los pasos por frame y `attractor_scale` el tamaño en

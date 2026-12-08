@@ -4,12 +4,15 @@ pub struct FakeAudio {
     noise: u32,
 }
 
+impl Default for FakeAudio {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FakeAudio {
     pub fn new() -> Self {
-        Self {
-            t: 0.0,
-            noise: 0x1234_5678,
-        }
+        Self { t: 0.0, noise: 0x1234_5678 }
     }
 
     pub fn generate(&mut self, frames: usize, sample_rate: u32) -> Vec<f32> {
@@ -44,10 +47,7 @@ impl FakeAudio {
     }
 
     fn noise(&mut self) -> f64 {
-        self.noise = self
-            .noise
-            .wrapping_mul(1_664_525)
-            .wrapping_add(1_013_904_223);
+        self.noise = self.noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         ((self.noise >> 9) as f64 / (1u32 << 23) as f64) * 2.0 - 1.0
     }
 }

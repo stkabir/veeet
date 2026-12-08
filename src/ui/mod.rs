@@ -1,6 +1,8 @@
-//! Interfaz del visualizador: un riel vertical pegado al borde derecho, con
-//! la barra de escena arriba, los ajustes rápidos debajo y un cajón de
-//! ajustes por pestañas que le crece hasta el fondo; nada tapa el centro.
+//! Interfaz del visualizador: un panel angosto y translúcido pegado al borde
+//! derecho, de arriba abajo. Arriba la escena con su estado (original,
+//! guardada o editada), deshacer/rehacer y cerrar; luego los ajustes rápidos;
+//! debajo todas las secciones como chips (cualquier ajuste a un clic) y la
+//! sección elegida. Nada tapa el centro.
 //!
 //! La UI solo muta la configuración y devuelve [`MenuAction`]s; los efectos
 //! sobre la ventana (guardar, cerrar, cambiar de modo) los ejecuta `app.rs`.
@@ -8,11 +10,13 @@
 mod describe;
 pub mod dock;
 pub mod history;
+mod scene;
 mod theme;
+pub mod thumbs;
+pub mod titlebar;
 mod widgets;
 
 use crate::config::{VisualPreset, WindowMode};
-use crate::preset::builtin_name;
 
 /// Pestañas del cajón de ajustes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,28 +49,14 @@ pub enum TabGroup {
 
 impl MenuTab {
     /// Ajustes que guarda cada escena (preset).
-    pub const SCENE: [Self; 5] = [
-        Self::Preset,
-        Self::Light,
-        Self::Color,
-        Self::Grid,
-        Self::Reaction,
-    ];
+    pub const SCENE: [Self; 5] =
+        [Self::Preset, Self::Light, Self::Color, Self::Grid, Self::Reaction];
     /// Ajustes de la app, iguales para todas las escenas.
-    pub const GENERAL: [Self; 5] = [
-        Self::Shuffle,
-        Self::Library,
-        Self::Market,
-        Self::Window,
-        Self::Audio,
-    ];
+    pub const GENERAL: [Self; 5] =
+        [Self::Shuffle, Self::Library, Self::Market, Self::Window, Self::Audio];
 
     pub fn group(self) -> TabGroup {
-        if Self::SCENE.contains(&self) {
-            TabGroup::Scene
-        } else {
-            TabGroup::General
-        }
+        if Self::SCENE.contains(&self) { TabGroup::Scene } else { TabGroup::General }
     }
 
     pub fn tabs(group: TabGroup) -> &'static [Self] {
@@ -78,7 +68,7 @@ impl MenuTab {
 
     pub fn label(self, preset: VisualPreset) -> &'static str {
         match self {
-            Self::Preset => builtin_name(preset),
+            Self::Preset => preset.name(),
             Self::Light => "Luz",
             Self::Color => "Color",
             Self::Grid => "Mosaico",
@@ -91,10 +81,43 @@ impl MenuTab {
         }
     }
 
+    /// Título de la sección en el panel.
+    pub fn title(self, preset: VisualPreset) -> String {
+        match self {
+            Self::Preset => format!("Ajustes de {}", preset.name()),
+            other => other.label(preset).to_string(),
+        }
+    }
+
+    /// Qué hay en la sección, para el hover de la navegación.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Preset => "Lo propio de esta escena: forma, movimiento, detalle",
+            Self::Light => "Resplandor, exposición, contraste y viñeta",
+            Self::Color => "Colores, tono, encuadre, espejo y velocidad",
+            Self::Grid => "Repetir la escena en mosaico",
+            Self::Reaction => "Cómo responde la escena al audio y a los golpes",
+            Self::Library => "Crear, duplicar, renombrar y exportar presets",
+            Self::Market => "Presets importados de otras personas",
+            Self::Shuffle => "Cambiar de escena solo, cada cuánto y entre cuáles",
+            Self::Window => "Siempre visible, Spotify, modos sin bordes, actualizaciones",
+            Self::Audio => "De qué app o del sistema se escucha el audio",
+        }
+    }
+
     /// Pestañas con ajustes que "Restablecer" sabe devolver a fábrica.
     pub fn resettable(self) -> bool {
         !matches!(self, Self::Library | Self::Market)
     }
+}
+
+/// A dónde vuelve «Restablecer» una sección de la escena.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResetTo {
+    /// La versión guardada de la escena.
+    Saved,
+    /// Los valores de fábrica del motor.
+    Factory,
 }
 
 /// Efectos que la UI pide a la aplicación.
@@ -102,14 +125,21 @@ impl MenuTab {
 pub enum MenuAction {
     /// Cerrar el dock (y guardar la config).
     Close,
-    Save,
     /// Restablecer solo los ajustes de la pestaña indicada.
-    Reset(MenuTab),
+    Reset(MenuTab, ResetTo),
+    /// Guardar la escena activa: su borrador pasa a ser lo guardado.
+    SaveScene,
+    /// Crear una escena propia con los ajustes en uso; la activa vuelve a
+    /// lo guardado.
+    SaveSceneAsNew,
+    /// Tirar los cambios sin guardar de la escena activa.
+    DiscardScene,
+    /// Toda la escena a fábrica (queda como cambio sin guardar).
+    RestoreFactory,
     /// Deshacer el último cambio.
     Undo,
-    /// Ocultar la ventana del visualizador.
-    Hide,
-    Quit,
+    /// Rehacer lo último deshecho.
+    Redo,
     SetMode(WindowMode),
     /// Cambió "seguir a Spotify": hay que recolocar la ventana.
     FollowChanged,
@@ -117,12 +147,6 @@ pub enum MenuAction {
     TopmostChanged,
     /// Activar el preset con este id.
     SelectPreset(String),
-    /// Activar un preset de fábrica y fijar una de sus variantes: Esfera
-    /// (burbuja/pulso) o Plenóptico (círculos/líneas/barras).
-    SelectPresetVariant {
-        engine: VisualPreset,
-        variant: u32,
-    },
     /// Crear un preset propio con los valores de fábrica de un motor.
     NewPreset(VisualPreset),
     DuplicatePreset(String),
@@ -137,6 +161,8 @@ pub enum MenuAction {
     RescanMarket,
     /// Modo aleatorio: pasar ya a la siguiente escena.
     ShuffleNext,
+    /// Abrir el sitio de Stay True en el navegador.
+    OpenWebsite,
     /// Buscar una versión nueva ahora.
     CheckUpdate,
     /// Descargar e instalar la versión disponible.

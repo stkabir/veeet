@@ -10,10 +10,10 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow,
-    IsWindowVisible, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+    EnumWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST,
+    IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
     WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::BOOL;
@@ -38,12 +38,7 @@ impl RectI {
     }
 
     fn from_rect(rect: RECT) -> Self {
-        Self {
-            left: rect.left,
-            top: rect.top,
-            right: rect.right,
-            bottom: rect.bottom,
-        }
+        Self { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
     }
 }
 
@@ -134,19 +129,11 @@ unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
     };
 
     let area = rect.width() as i64 * rect.height() as i64;
-    let best_area = ctx
-        .best
-        .as_ref()
-        .map(|b| b.rect.width() as i64 * b.rect.height() as i64)
-        .unwrap_or(-1);
+    let best_area =
+        ctx.best.as_ref().map(|b| b.rect.width() as i64 * b.rect.height() as i64).unwrap_or(-1);
 
     if area > best_area {
-        ctx.best = Some(SpotifyWindow {
-            hwnd,
-            rect,
-            minimized,
-            title,
-        });
+        ctx.best = Some(SpotifyWindow { hwnd, rect, minimized, title });
     }
 
     TRUE
@@ -157,17 +144,8 @@ pub fn refresh_spotify(spotify: &SpotifyWindow) -> Option<SpotifyWindow> {
         return None;
     }
     let minimized = unsafe { IsIconic(spotify.hwnd).as_bool() };
-    let rect = if minimized {
-        spotify.rect
-    } else {
-        window_rect(spotify.hwnd)?
-    };
-    Some(SpotifyWindow {
-        hwnd: spotify.hwnd,
-        rect,
-        minimized,
-        title: spotify.title.clone(),
-    })
+    let rect = if minimized { spotify.rect } else { window_rect(spotify.hwnd)? };
+    Some(SpotifyWindow { hwnd: spotify.hwnd, rect, minimized, title: spotify.title.clone() })
 }
 
 fn window_rect(hwnd: HWND) -> Option<RectI> {
@@ -185,11 +163,7 @@ fn window_rect(hwnd: HWND) -> Option<RectI> {
         return None;
     }
     let out = RectI::from_rect(rect);
-    if out.width() <= 0 || out.height() <= 0 {
-        None
-    } else {
-        Some(out)
-    }
+    if out.width() <= 0 || out.height() <= 0 { None } else { Some(out) }
 }
 
 pub fn work_area_for(hwnd: HWND) -> MonitorAreas {
@@ -199,19 +173,14 @@ pub fn work_area_for(hwnd: HWND) -> MonitorAreas {
 
 pub fn primary_work_area() -> MonitorAreas {
     let monitor = unsafe {
-        MonitorFromPoint(
-            windows::Win32::Foundation::POINT { x: 0, y: 0 },
-            MONITOR_DEFAULTTOPRIMARY,
-        )
+        MonitorFromPoint(windows::Win32::Foundation::POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
     };
     monitor_areas(monitor)
 }
 
 fn monitor_areas(monitor: windows::Win32::Graphics::Gdi::HMONITOR) -> MonitorAreas {
-    let mut info = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
+    let mut info =
+        MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
         MonitorAreas {
             monitor: RectI::from_rect(info.rcMonitor),
@@ -219,18 +188,8 @@ fn monitor_areas(monitor: windows::Win32::Graphics::Gdi::HMONITOR) -> MonitorAre
         }
     } else {
         MonitorAreas {
-            monitor: RectI {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 1080,
-            },
-            work: RectI {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 1040,
-            },
+            monitor: RectI { left: 0, top: 0, right: 1920, bottom: 1080 },
+            work: RectI { left: 0, top: 0, right: 1920, bottom: 1040 },
         }
     }
 }
@@ -240,49 +199,29 @@ pub struct Placement {
     pub visible: bool,
 }
 
-/// Calcula la posición de la ventana para el modo actual.
+/// Posición de la ventana en los modos acoplado y flotante.
 pub fn compute_placement(
     config: &Config,
     spotify: Option<&SpotifyWindow>,
-    _own_hwnd: HWND,
     pixels_per_point: f32,
 ) -> Placement {
     let ppp = pixels_per_point.max(0.5);
     let mode = config.mode;
-
-    if mode == WindowMode::Fullscreen {
-        let areas = spotify
-            .map(|s| work_area_for(s.hwnd))
-            .unwrap_or_else(primary_work_area);
-        return Placement {
-            rect: areas.monitor,
-            visible: true,
-        };
-    }
 
     let fallback = primary_work_area();
     let areas = spotify.map(|s| work_area_for(s.hwnd)).unwrap_or(fallback);
 
     if let Some(spotify) = spotify {
         if spotify.minimized && config.window.hide_when_spotify_minimized {
-            return Placement {
-                rect: RectI::default(),
-                visible: false,
-            };
+            return Placement { rect: RectI::default(), visible: false };
         }
 
         if mode == WindowMode::Overlay {
-            return Placement {
-                rect: spotify.rect,
-                visible: true,
-            };
+            return Placement { rect: spotify.rect, visible: true };
         }
 
-        let spotify_rect = if spotify.minimized {
-            centered_spotify_guess(&areas)
-        } else {
-            spotify.rect
-        };
+        let spotify_rect =
+            if spotify.minimized { centered_spotify_guess(&areas) } else { spotify.rect };
 
         let dock_width = (config.window.dock_width * ppp).round() as i32;
         let gap = (config.window.dock_gap * ppp).round() as i32;
@@ -309,18 +248,12 @@ pub fn compute_placement(
             x
         };
 
-        let y = spotify_rect.top.clamp(
-            areas.work.top,
-            (areas.work.bottom - height).max(areas.work.top),
-        );
+        let y = spotify_rect
+            .top
+            .clamp(areas.work.top, (areas.work.bottom - height).max(areas.work.top));
 
         return Placement {
-            rect: RectI {
-                left: x,
-                top: y,
-                right: x + dock_width,
-                bottom: y + height,
-            },
+            rect: RectI { left: x, top: y, right: x + dock_width, bottom: y + height },
             visible: true,
         };
     }
@@ -328,10 +261,7 @@ pub fn compute_placement(
     // Sin Spotify: el overlay ocupa toda el área de trabajo y el modo acoplado
     // usa la franja derecha como ventana de espera.
     if mode == WindowMode::Overlay {
-        return Placement {
-            rect: areas.work,
-            visible: true,
-        };
+        return Placement { rect: areas.work, visible: true };
     }
 
     let dock_width = (config.window.dock_width * ppp).round() as i32;
@@ -339,12 +269,7 @@ pub fn compute_placement(
     let x = areas.work.right - dock_width;
     let y = areas.work.top + (areas.work.height() - height) / 2;
     Placement {
-        rect: RectI {
-            left: x,
-            top: y,
-            right: x + dock_width,
-            bottom: y + height,
-        },
+        rect: RectI { left: x, top: y, right: x + dock_width, bottom: y + height },
         visible: true,
     }
 }
@@ -416,8 +341,13 @@ pub fn is_minimized(hwnd: HWND) -> bool {
     unsafe { IsIconic(hwnd).as_bool() }
 }
 
-pub fn escape_pressed() -> bool {
-    unsafe { (GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000) != 0 }
+/// Esc presionado con `own` en primer plano. `GetAsyncKeyState` es global:
+/// sin revisar el foco, un Esc en otra app sacaría a Veeet de pantalla
+/// completa.
+pub fn escape_pressed(own: HWND) -> bool {
+    unsafe {
+        GetForegroundWindow() == own && (GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000) != 0
+    }
 }
 
 pub fn set_dark_title_bar(hwnd: HWND, dark: bool) {
@@ -454,24 +384,12 @@ pub fn outer_rect(hwnd: HWND) -> Option<RectI> {
         return None;
     }
     let rect = RectI::from_rect(rect);
-    if rect.width() <= 0 || rect.height() <= 0 {
-        None
-    } else {
-        Some(rect)
-    }
+    if rect.width() <= 0 || rect.height() <= 0 { None } else { Some(rect) }
 }
 
 pub fn set_window_position(hwnd: HWND, x: i32, y: i32) {
     unsafe {
-        let _ = SetWindowPos(
-            hwnd,
-            None,
-            x,
-            y,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
+        let _ = SetWindowPos(hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
@@ -482,40 +400,51 @@ pub fn focus_window(hwnd: HWND) {
 }
 
 pub fn set_topmost(hwnd: HWND, topmost: bool) {
-    let insert_after = if topmost {
-        Some(HWND_TOPMOST)
-    } else {
-        Some(HWND_NOTOPMOST)
-    };
+    let insert_after = if topmost { Some(HWND_TOPMOST) } else { Some(HWND_NOTOPMOST) };
     unsafe {
-        let _ = SetWindowPos(
-            hwnd,
-            insert_after,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
+        let _ =
+            SetWindowPos(hwnd, insert_after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 }
 
-fn process_pids(name: &str) -> HashSet<u32> {
-    let target = name.trim();
-    let target_no_exe = target
-        .strip_suffix(".exe")
-        .or_else(|| target.strip_suffix(".EXE"))
-        .unwrap_or(target);
+/// Un proceso en ejecución: pid, ejecutable y padre.
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub exe: String,
+    pub parent: Option<u32>,
+}
 
-    let Ok(sys) = sysinfo::System::new_all() else {
-        return HashSet::new();
+/// Los procesos en ejecución, solo con nombre y padre. `System::new_all()`
+/// lee además CPU, memoria y discos: decenas de ms que aquí no hacen falta.
+pub fn processes() -> Vec<ProcessInfo> {
+    let Ok(mut sys) = sysinfo::System::new() else {
+        return Vec::new();
     };
-    let mut pids = HashSet::new();
-    for (pid, process) in sys.processes() {
-        let proc_name = process.name().to_string_lossy();
-        if proc_name.eq_ignore_ascii_case(target) || proc_name.eq_ignore_ascii_case(target_no_exe) {
-            pids.insert(pid.as_u32());
-        }
-    }
-    pids
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::nothing(),
+    );
+    sys.processes()
+        .iter()
+        .map(|(pid, process)| ProcessInfo {
+            pid: pid.as_u32(),
+            exe: process.name().to_string_lossy().into_owned(),
+            parent: process.parent().map(|p| p.as_u32()),
+        })
+        .collect()
+}
+
+/// `name` con o sin `.exe`, sin distinguir mayúsculas.
+pub fn exe_matches(exe: &str, name: &str) -> bool {
+    let name = name.trim();
+    let strip = |s: &str| {
+        let lower = s.to_ascii_lowercase();
+        lower.strip_suffix(".exe").map(str::to_owned).unwrap_or(lower)
+    };
+    strip(exe) == strip(name)
+}
+
+fn process_pids(name: &str) -> HashSet<u32> {
+    processes().into_iter().filter(|p| exe_matches(&p.exe, name)).map(|p| p.pid).collect()
 }

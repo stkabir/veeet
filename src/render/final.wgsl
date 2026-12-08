@@ -1,25 +1,6 @@
-struct FullscreenOut {
-    @builtin(position) clip_position: vec4f,
-    @location(0) uv: vec2f,
-}
-
-@vertex
-fn vs_fullscreen(@builtin(vertex_index) index: u32) -> FullscreenOut {
-    var positions = array<vec2f, 3>(
-        vec2f(-1.0, -1.0),
-        vec2f(3.0, -1.0),
-        vec2f(-1.0, 3.0),
-    );
-    let p = positions[index];
-    var out: FullscreenOut;
-    out.clip_position = vec4f(p, 0.0, 1.0);
-    out.uv = vec2f((p.x + 1.0) * 0.5, 1.0 - (p.y + 1.0) * 0.5);
-    return out;
-}
-
 struct FinalParams {
     exposure: f32,
-    black_bg: f32,
+    _pad0: f32,
     grid_enabled: f32,
     grid_rows: f32,
     grid_overlap: f32,
@@ -142,12 +123,5 @@ fn fs_final(input_raw: FullscreenOut) -> @location(0) vec4f {
     // El fondo asoma donde la escena no tiene luz.
     let light = clamp(max(color.r, max(color.g, color.b)), 0.0, 1.0);
     color += params.background.rgb * (1.0 - light);
-    let rgb = clamp(color, vec3f(0.0), vec3f(1.0));
-
-    if (params.black_bg > 0.5) {
-        return vec4f(rgb, 1.0);
-    }
-
-    let alpha = clamp(max(rgb.r, max(rgb.g, rgb.b)) * 1.25, 0.0, 1.0);
-    return vec4f(rgb * alpha, alpha);
+    return vec4f(clamp(color, vec3f(0.0), vec3f(1.0)), 1.0);
 }

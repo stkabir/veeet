@@ -6,7 +6,7 @@
 use bytemuck::{Pod, Zeroable};
 
 use crate::audio::AnalysisFrame;
-use crate::config::VisualCfg;
+use crate::visual::VisualCfg;
 
 /// Uniform de `fs_feedback`. Debe coincidir campo a campo con
 /// `FeedbackParams` en `alchemy.wgsl`: 80 B, `smear` alineado a 8 y `base`
@@ -82,22 +82,11 @@ const MODES: [Mode; 5] = [
     // Zoom hacia afuera con rotación inversa.
     mode(0.990, -0.009, -0.010, 1.0),
     // Caleidoscopio de 6 segmentos.
-    Mode {
-        kaleido: 6.0,
-        ..mode(1.006, 0.004, 0.0, 0.8)
-    },
+    Mode { kaleido: 6.0, ..mode(1.006, 0.004, 0.0, 0.8) },
     // Smear horizontal ondulante.
-    Mode {
-        warp_amp: 0.004,
-        warp_freq: 9.0,
-        smear: [0.0025, 0.0],
-        ..mode(1.0, 0.0, 0.0, 1.2)
-    },
+    Mode { warp_amp: 0.004, warp_freq: 9.0, smear: [0.0025, 0.0], ..mode(1.0, 0.0, 0.0, 1.2) },
     // Estrella: zoom fuerte con desenfoque hacia el centro.
-    Mode {
-        radial_blur: 0.04,
-        ..mode(1.018, 0.0, 0.0, 0.6)
-    },
+    Mode { radial_blur: 0.04, ..mode(1.018, 0.0, 0.0, 0.6) },
 ];
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -116,10 +105,7 @@ impl Mode {
             kaleido: if t < 0.5 { self.kaleido } else { other.kaleido },
             blur: lerp(self.blur, other.blur, t),
             radial_blur: lerp(self.radial_blur, other.radial_blur, t),
-            smear: [
-                lerp(self.smear[0], other.smear[0], t),
-                lerp(self.smear[1], other.smear[1], t),
-            ],
+            smear: [lerp(self.smear[0], other.smear[0], t), lerp(self.smear[1], other.smear[1], t)],
         }
     }
 }
@@ -228,7 +214,8 @@ impl AlchemyMotion {
         self.hue = (self.hue + hue_speed * frames).rem_euclid(1.0);
         let trail = cfg.alchemy_trail;
         // En silencio la imagen se apaga hacia negro.
-        let fade = trail.powf((dt * 60.0).max(0.0)) * if analysis.silent { 0.9 } else { 1.0 };
+        let silence = if analysis.silent { 0.9 } else { 1.0 };
+        let fade = (trail * silence).powf((dt * 60.0).max(0.0));
 
         FeedbackParams {
             resolution: [1.0, 1.0],

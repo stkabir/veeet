@@ -5,7 +5,10 @@ fn main() {
     // Incrusta el icono en el .exe solo al compilar para Windows desde Windows
     // (winresource solo es build-dependency en ese caso, ver Cargo.toml).
     #[cfg(windows)]
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        // Como biblioteca (sin el editor) no hay exe propio que lleve icono.
+        && std::env::var_os("CARGO_FEATURE_EDITOR").is_some()
+    {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/logo/app-icon.ico");
         res.set("ProductName", "Veeet");

@@ -1,0 +1,3 @@
+# Llamadas y structs cortos en una línea (los sliders del menú eran 5
+# líneas cada uno con el ancho por defecto).
+use_small_heuristics = "Max"

@@ -1,0 +1,33 @@
+name: CI
+
+# Formato, lints y tests en cada push y PR. También compila el núcleo sin el
+# editor (`--no-default-features`), que es lo que usa Rust'n'Roll.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Formato
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Núcleo sin el editor
+        run: cargo build --no-default-features --lib --locked

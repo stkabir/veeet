@@ -1,19 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app;
-mod audio;
-mod config;
-mod hotkeys;
-mod platform;
-mod preset;
-mod render;
-mod shuffle;
-mod ui;
-mod update;
-
 use eframe::egui;
 
-use config::{Config, WindowMode};
+use veeet::app;
+use veeet::config::{Config, WindowMode};
+use veeet::update;
 
 /// Icono de ventana y barra de tareas (el del .exe lo incrusta build.rs).
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/logo/app-icon-256.png");
@@ -37,7 +28,7 @@ fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let fake_audio = std::env::args().any(|arg| arg == "--fake")
-        || app::env_var("FAKE").is_some_and(|v| v == "1");
+        || veeet::config::env_var("FAKE").is_some_and(|v| v == "1");
 
     let config = Config::load();
     let has_saved_position =
@@ -50,7 +41,8 @@ fn main() -> eframe::Result {
             config.window.windowed_height.max(200.0),
         ])
         .with_min_inner_size([320.0, 200.0])
-        .with_decorations(true)
+        // Sin la barra de Windows: la app dibuja la suya.
+        .with_decorations(false)
         .with_resizable(true)
         .with_taskbar(true)
         .with_fullscreen(config.mode == WindowMode::Fullscreen);

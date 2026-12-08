@@ -12,7 +12,8 @@ use wasapi::{
 use super::sessions::{AudioApp, AutoPicker, SessionMonitor, display_exe};
 use crate::config::{AudioCfg, CaptureMode};
 
-const SAMPLE_RATE: u32 = 48_000;
+/// Tasa a la que se pide el audio (y a la que lo analiza la app).
+pub const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: usize = 2;
 pub const RING_SECONDS: usize = 2;
 
@@ -94,16 +95,12 @@ impl AudioEngine {
             .spawn(move || capture_thread(thread_shared, thread_stop, cfg))
             .expect("no se pudo crear el hilo de audio");
 
-        Self {
-            shared,
-            stop,
-            handle: Some(handle),
-        }
+        Self { shared, stop, handle: Some(handle) }
     }
 
     /// Drena hasta `max` muestras mono del buffer compartido.
     pub fn poll(&self, max: usize) -> AudioSnapshot {
-        let mut shared = self.shared.lock().expect("audio mutex envenenado");
+        let mut shared = lock(&self.shared);
         let take = shared.samples.len().min(max);
         let samples: Vec<f32> = shared.samples.drain(..take).collect();
         AudioSnapshot {
@@ -124,15 +121,20 @@ impl Drop for AudioEngine {
     }
 }
 
+/// El estado compartido aunque otro hilo haya entrado en pánico con él
+/// tomado: son solo muestras y textos, siempre válidos.
+fn lock(shared: &Mutex<AudioShared>) -> std::sync::MutexGuard<'_, AudioShared> {
+    shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn set_state(shared: &Arc<Mutex<AudioShared>>, state: CaptureState) {
-    if let Ok(mut shared) = shared.lock() {
-        if !matches!(state, CaptureState::Running { .. })
-            || !matches!(shared.state, CaptureState::Running { .. })
-        {
-            log::info!("Audio: {}", state.label());
-        }
-        shared.state = state;
+    let mut shared = lock(shared);
+    if !matches!(state, CaptureState::Running { .. })
+        || !matches!(shared.state, CaptureState::Running { .. })
+    {
+        log::info!("Audio: {}", state.label());
     }
+    shared.state = state;
 }
 
 /// Qué se captura en este momento.
@@ -174,17 +176,11 @@ fn capture_thread(shared: Arc<Mutex<AudioShared>>, stop: Arc<AtomicBool>, cfg: A
                 .find(|a| a.exe.eq_ignore_ascii_case(&cfg.process))
                 .map(|a| a.root_pid)
                 .or_else(|| find_process_root_pid(&cfg.process))
-                .map_or(Target::Device, |pid| Target::App {
-                    pid,
-                    exe: cfg.process.clone(),
-                }),
+                .map_or(Target::Device, |pid| Target::App { pid, exe: cfg.process.clone() }),
             CaptureMode::Auto => next.take().unwrap_or_else(|| {
                 picker
                     .initial(&apps)
-                    .map_or(Target::Device, |app| Target::App {
-                        pid: app.root_pid,
-                        exe: app.exe,
-                    })
+                    .map_or(Target::Device, |app| Target::App { pid: app.root_pid, exe: app.exe })
             }),
         };
 
@@ -203,10 +199,10 @@ fn capture_thread(shared: Arc<Mutex<AudioShared>>, stop: Arc<AtomicBool>, cfg: A
         }
 
         match result {
-            Ok(()) => {
+            Ok(reopen) => {
                 backoff = Duration::from_millis(400);
-                if next.is_some() {
-                    // Cambio de fuente en modo automático: sin espera.
+                if reopen || next.is_some() {
+                    // Reapertura o cambio de fuente automático: sin espera.
                     continue;
                 }
                 set_state(&shared, CaptureState::Searching);
@@ -230,9 +226,7 @@ fn capture_thread(shared: Arc<Mutex<AudioShared>>, stop: Arc<AtomicBool>, cfg: A
 }
 
 fn publish_apps(shared: &Arc<Mutex<AudioShared>>, apps: &[AudioApp]) {
-    if let Ok(mut shared) = shared.lock() {
-        shared.apps = apps.to_vec();
-    }
+    lock(shared).apps = apps.to_vec();
 }
 
 fn source_label(mode: CaptureMode, target: &Target) -> String {
@@ -266,10 +260,7 @@ impl Session<'_> {
             CaptureMode::Auto => {
                 if let Some(app) = self.picker.update(&apps, pid) {
                     log::info!("Modo automático: ahora suena {}", app.exe);
-                    *self.next = Some(Target::App {
-                        pid: app.root_pid,
-                        exe: app.exe,
-                    });
+                    *self.next = Some(Target::App { pid: app.root_pid, exe: app.exe });
                     return true;
                 }
                 false
@@ -278,9 +269,7 @@ impl Session<'_> {
             // en cuanto aparezca, pasamos a captura por app.
             CaptureMode::App => {
                 let appeared = pid.is_none()
-                    && apps
-                        .iter()
-                        .any(|a| a.exe.eq_ignore_ascii_case(&self.cfg.process));
+                    && apps.iter().any(|a| a.exe.eq_ignore_ascii_case(&self.cfg.process));
                 if appeared {
                     log::info!(
                         "El proceso '{}' ya está disponible; cambiando a captura por aplicación",
@@ -293,7 +282,9 @@ impl Session<'_> {
         }
     }
 
-    fn capture(&mut self, target: &Target) -> Result<()> {
+    /// Captura hasta que hay que cambiar de fuente. Devuelve `true` si hay
+    /// que reabrir enseguida, sin espera (reapertura periódica).
+    fn capture(&mut self, target: &Target) -> Result<bool> {
         let pid = target.pid();
         let mut client = if let Some(pid) = pid {
             AudioClient::new_application_loopback_client(pid, true)
@@ -309,35 +300,22 @@ impl Session<'_> {
             let device = enumerator
                 .get_default_device(Direction::Render)
                 .context("dispositivo de salida por defecto")?;
-            device
-                .get_iaudioclient()
-                .context("abriendo cliente de audio")?
+            device.get_iaudioclient().context("abriendo cliente de audio")?
         };
         let source = source_label(self.cfg.mode, target);
         log::info!("Fuente de audio: {source}");
 
-        let desired = WaveFormat::new(
-            32,
-            32,
-            SampleType::Float,
-            SAMPLE_RATE as usize,
-            CHANNELS,
-            None,
-        );
-        let mode = StreamMode::EventsShared {
-            autoconvert: true,
-            buffer_duration_hns: 200_000,
-        };
+        let desired =
+            WaveFormat::new(32, 32, SampleType::Float, SAMPLE_RATE as usize, CHANNELS, None);
+        let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 200_000 };
         client
             .initialize_client(&desired, Direction::Capture, mode, None)
             .context("inicializando captura loopback")?;
 
-        set_state(self.shared, CaptureState::Running { source });
-
-        let event = client.set_get_eventhandle()?;
-        let capture = client.get_audiocaptureclient()?;
+        let event = client.set_get_eventhandle().context("creando el evento de captura")?;
+        let capture = client.get_audiocaptureclient().context("abriendo el cliente de captura")?;
         client.start_stream().context("iniciando stream")?;
-        log::info!("Stream de captura iniciado");
+        set_state(self.shared, CaptureState::Running { source });
 
         let mut bytes = vec![0.0f32; 4096 * CHANNELS];
         let mut mono = Vec::with_capacity(4096);
@@ -357,10 +335,7 @@ impl Session<'_> {
                 }
             }
 
-            if event
-                .wait_for_event(SCAN_INTERVAL.as_millis() as u32)
-                .is_err()
-            {
+            if event.wait_for_event(SCAN_INTERVAL.as_millis() as u32).is_err() {
                 // Silencio, pausa o aplicación cerrada: no es un error por sí mismo.
                 if let Some(pid) = pid
                     && !process_alive(pid)
@@ -393,9 +368,8 @@ impl Session<'_> {
                     bytes.resize(needed, 0.0);
                 }
                 let byte_slice = bytemuck::cast_slice_mut::<f32, u8>(&mut bytes[..needed]);
-                let (read_frames, _info) = capture
-                    .read_from_device(byte_slice)
-                    .context("leyendo paquete de audio")?;
+                let (read_frames, _info) =
+                    capture.read_from_device(byte_slice).context("leyendo paquete de audio")?;
                 if read_frames == 0 {
                     break;
                 }
@@ -406,20 +380,19 @@ impl Session<'_> {
                     let r = bytes[frame * CHANNELS + 1];
                     mono.push((l + r) * 0.5);
                 }
-                if let Ok(mut shared) = self.shared.lock() {
-                    shared.push(&mono);
-                }
+                lock(self.shared).push(&mono);
                 last_data = Instant::now();
             }
 
             // Reapertura periódica por si el stream se queda colgado.
             if stream_started.elapsed() > Duration::from_secs(3600) {
-                break;
+                let _ = client.stop_stream();
+                return Ok(true);
             }
         }
 
         let _ = client.stop_stream();
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -440,16 +413,11 @@ fn process_alive(pid: u32) -> bool {
 /// Devuelve el PID raíz de un proceso (el padre del árbol), que es el que
 /// necesita el loopback por aplicación de WASAPI.
 fn find_process_root_pid(name: &str) -> Option<u32> {
-    let Ok(sys) = sysinfo::System::new_all() else {
-        return None;
-    };
-    let mut found: Vec<(u32, Option<u32>)> = Vec::new();
-
-    for (pid, process) in sys.processes() {
-        if process.name().to_string_lossy().eq_ignore_ascii_case(name) {
-            found.push((pid.as_u32(), process.parent().map(|p| p.as_u32())));
-        }
-    }
+    let found: Vec<(u32, Option<u32>)> = crate::platform::processes()
+        .into_iter()
+        .filter(|p| crate::platform::exe_matches(&p.exe, name))
+        .map(|p| (p.pid, p.parent))
+        .collect();
 
     if found.is_empty() {
         return None;

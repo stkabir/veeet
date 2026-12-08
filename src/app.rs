@@ -7,14 +7,16 @@ use windows::Win32::Foundation::HWND;
 
 use crate::audio::{
     AnalysisFrame, AnalysisSettings, Analyzer, AudioApp, AudioEngine, CaptureState, FakeAudio,
+    SAMPLE_RATE,
 };
-use crate::config::{CaptureMode, Config, VisualPreset, WindowMode};
+use crate::config::{CaptureMode, Config, VisualCfg, VisualPreset, WindowMode, env_var};
 use crate::hotkeys::{HotkeyAction, Hotkeys};
 use crate::platform::{self, RectI, SpotifyWindow};
 use crate::preset::{EXPORT_EXTENSION, ImportOutcome, PresetStore, builtin_id};
 use crate::render;
 use crate::shuffle::{self, Shuffle};
 use crate::ui::history::{self, History, Snapshot};
+use crate::ui::titlebar;
 use crate::ui::{MenuAction, MenuTab, dock};
 use crate::update::{UpdateState, Updater};
 
@@ -32,6 +34,12 @@ pub struct VeeetApp {
     presets: PresetStore,
     /// Aviso breve para el usuario (importaciones, errores).
     notice: Option<(String, Instant)>,
+    /// Se mantiene `C`: la escena se pinta con los valores de fábrica.
+    comparing: bool,
+    /// Cuándo capturar la miniatura del preset activo, y dónde guardarla
+    /// (el PNG del preset que estaba activo al pedirla).
+    thumbnail_due: Option<Instant>,
+    thumbnail_target: Option<std::path::PathBuf>,
     /// Actualizaciones desde GitHub Releases (ver `crate::update`).
     updater: Updater,
     /// Ya se avisó de la versión disponible.
@@ -59,8 +67,6 @@ pub struct VeeetApp {
     click_through: bool,
     debug: bool,
     show_menu: bool,
-    /// Cajón de ajustes abierto sobre el dock.
-    drawer_open: bool,
     menu_tab: MenuTab,
     /// Pila de deshacer de los cambios hechos en el menú.
     history: History,
@@ -74,25 +80,28 @@ pub struct VeeetApp {
     analyzer: Analyzer,
     analysis: AnalysisFrame,
     last_tick: Instant,
-    time: f32,
     fps: f32,
     fps_frames: u32,
     fps_at: Instant,
     hotkeys: Hotkeys,
     esc_down: bool,
     last_ui_interaction: Instant,
+    /// Lo que cambiaron las variables `VEEET_*` al arrancar: no se guarda.
+    env_overrides: EnvOverrides,
 }
+
+/// Silencio para aplanar la onda cuando no llegan paquetes.
+static SILENCE: [f32; 4096] = [0.0; 4096];
 
 impl VeeetApp {
     pub fn new(cc: &eframe::CreationContext<'_>, fake_audio: bool, mut config: Config) -> Self {
-        apply_env_overrides(&mut config);
-        let mut presets = PresetStore::load(&mut config);
+        let env_overrides = EnvOverrides::apply(&mut config);
+        let intro_shown = std::mem::replace(&mut config.intro_shown, true);
+        let mut presets = PresetStore::open(crate::preset::presets_dir(), &config.active_preset);
+        config.active_preset = presets.active_id().to_string();
+        config.visual = presets.active_params().clone();
         if let Some(value) = env_var("PRESET") {
             apply_env_preset(&mut presets, &mut config, &value);
-        }
-        // Guardar ya: así la sección `[visual]` vieja no vuelve a migrarse.
-        if let Err(err) = config.save() {
-            log::warn!("No se pudo guardar la config: {err:#}");
         }
         log::info!(
             "Objetivo de ventana: '{}' · proceso de audio: '{}' · modo: {}",
@@ -100,16 +109,10 @@ impl VeeetApp {
             config.audio.process,
             config.mode.label()
         );
-        let hwnd = cc
-            .window_handle()
-            .ok()
-            .and_then(|handle| platform::hwnd_from_raw(handle.as_raw()));
+        let hwnd =
+            cc.window_handle().ok().and_then(|handle| platform::hwnd_from_raw(handle.as_raw()));
 
-        let audio = if fake_audio {
-            None
-        } else {
-            Some(AudioEngine::start(config.audio.clone()))
-        };
+        let audio = if fake_audio { None } else { Some(AudioEngine::start(config.audio.clone())) };
         let fake = if fake_audio {
             log::info!("Modo de audio sintético activado (--fake)");
             Some(FakeAudio::new())
@@ -142,14 +145,8 @@ impl VeeetApp {
         if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
             family.insert(0, "instrument".to_owned());
         }
-        fonts.families.insert(
-            egui::FontFamily::Name("outfit".into()),
-            vec!["outfit".to_owned()],
-        );
-        fonts.families.insert(
-            egui::FontFamily::Name("mono".into()),
-            vec!["geist-mono".to_owned()],
-        );
+        fonts.families.insert(egui::FontFamily::Name("outfit".into()), vec!["outfit".to_owned()]);
+        fonts.families.insert(egui::FontFamily::Name("mono".into()), vec!["geist-mono".to_owned()]);
         cc.egui_ctx.set_fonts(fonts);
 
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
@@ -161,11 +158,7 @@ impl VeeetApp {
                 &render_state.adapter,
                 render_state.target_format,
             );
-            render_state
-                .renderer
-                .write()
-                .callback_resources
-                .insert(renderer);
+            render_state.renderer.write().callback_resources.insert(renderer);
         } else {
             log::error!("El backend wgpu no está disponible");
         }
@@ -191,7 +184,6 @@ impl VeeetApp {
             user_visible: true,
             debug: std::env::args().any(|arg| arg == "--debug"),
             show_menu: false,
-            drawer_open: false,
             menu_tab: MenuTab::default(),
             history: History::default(),
             audio,
@@ -199,10 +191,9 @@ impl VeeetApp {
             audio_apps: Vec::new(),
             fake,
             audio_state: CaptureState::Starting,
-            analyzer: Analyzer::new(48_000),
+            analyzer: Analyzer::new(SAMPLE_RATE),
             analysis: AnalysisFrame::default(),
             last_tick: now,
-            time: 0.0,
             fps: 0.0,
             fps_frames: 0,
             fps_at: now,
@@ -210,8 +201,18 @@ impl VeeetApp {
             esc_down: false,
             last_ui_interaction: now,
             config,
+            env_overrides,
             presets,
-            notice: None,
+            notice: (!intro_shown).then(|| {
+                (
+                    "Mueve el mouse o pulsa Ctrl+Alt+P para los ajustes · ← → cambian de escena"
+                        .to_string(),
+                    now,
+                )
+            }),
+            comparing: false,
+            thumbnail_due: None,
+            thumbnail_target: None,
             updater: Updater::new(),
             update_notified: false,
             update_checked_at_start: false,
@@ -222,12 +223,8 @@ impl VeeetApp {
 
     fn tick(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let now = Instant::now();
-        let dt = now
-            .duration_since(self.last_tick)
-            .as_secs_f32()
-            .clamp(0.001, 0.1);
+        let dt = now.duration_since(self.last_tick).as_secs_f32().clamp(0.001, 0.1);
         self.last_tick = now;
-        self.time += dt;
 
         if ctx.input(|i| i.pointer.delta().length_sq() > 0.0 || i.pointer.any_click()) {
             self.last_ui_interaction = now;
@@ -239,7 +236,7 @@ impl VeeetApp {
         self.poll_audio(dt, now);
 
         if self.config.mode == WindowMode::Fullscreen {
-            let down = platform::escape_pressed();
+            let down = self.hwnd.is_some_and(platform::escape_pressed);
             if down && !self.esc_down && !self.close_menu_step() {
                 self.set_mode(WindowMode::Windowed);
             }
@@ -257,37 +254,59 @@ impl VeeetApp {
         let height_px = screen.height() * ppp;
         let visual = &self.config.visual;
         let settings = AnalysisSettings {
-            gain: visual.gain,
             spectrum_smoothing: visual.spectrum_smoothing,
             beat_sensitivity: visual.beat_sensitivity,
             motion_smoothing: visual.smoothing,
             freq_influence: visual.freq_influence,
         };
         self.analysis = self.analyzer.analyze(dt, &settings);
-        self.scene_time += dt * visual.time_scale.clamp(0.0, 4.0);
-        let step = self
-            .shuffle
-            .step(dt, &self.config.shuffle, self.analysis.beat);
+        let scene_dt = dt * visual.time_scale.clamp(0.0, 4.0);
+        self.scene_time += scene_dt;
+        let step = self.shuffle.step(dt, &self.config.shuffle, self.analysis.beat);
         if step.switch {
             self.shuffle_next();
         }
 
+        // Mantener `C` compara con la escena de fábrica, sin tocar los ajustes.
+        self.comparing =
+            !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_down(egui::Key::C));
+        let factory;
+        let visual = if self.comparing {
+            factory = crate::config::VisualCfg::defaults_for(self.config.visual.preset);
+            &factory
+        } else {
+            &self.config.visual
+        };
         if let Some(render_state) = frame.wgpu_render_state()
-            && let Some(renderer) = render_state
-                .renderer
-                .write()
-                .callback_resources
-                .get_mut::<render::WaveRenderer>()
+            && let Some(renderer) =
+                render_state.renderer.write().callback_resources.get_mut::<render::WaveRenderer>()
         {
-            renderer.update_scene(
-                &self.analysis,
-                &self.config.visual,
-                width_px,
-                height_px,
-                self.scene_time,
-                ppp,
-                step.fade,
-            );
+            let input = render::SceneInput {
+                size_px: [width_px, height_px],
+                pixels_per_point: ppp,
+                time: self.scene_time,
+                dt: scene_dt,
+                fade: step.fade,
+            };
+            renderer.update_scene(&self.analysis, visual, &input);
+            // Miniatura: solo con la escena real y entera (sin comparar ni
+            // en medio de un fundido del modo aleatorio).
+            if self.thumbnail_due.is_some_and(|at| Instant::now() >= at)
+                && !self.comparing
+                && step.fade >= 1.0
+            {
+                self.thumbnail_due = None;
+                self.thumbnail_target = Some(self.presets.active().thumbnail());
+                renderer.request_thumbnail();
+            }
+            if let Some(rgba) = renderer.take_thumbnail()
+                && let Some(path) = self.thumbnail_target.take()
+            {
+                match crate::ui::thumbs::save(&path, &rgba, render::THUMBNAIL_SIZE) {
+                    Ok(()) => crate::ui::thumbs::forget(ctx, &path),
+                    Err(err) => log::warn!("No se pudo guardar la miniatura: {err:#}"),
+                }
+            }
         }
 
         self.update_fps();
@@ -298,12 +317,13 @@ impl VeeetApp {
 
     fn poll_audio(&mut self, dt: f32, now: Instant) {
         if let Some(fake) = &mut self.fake {
-            let frames = ((dt * 48_000.0).round() as usize).max(64);
-            let samples = fake.generate(frames, 48_000);
+            let frames = ((dt * SAMPLE_RATE as f32).round() as usize).max(64);
+            let samples = fake.generate(frames, SAMPLE_RATE);
             self.analyzer.push_samples(&samples);
-            self.audio_state = CaptureState::Running {
-                source: "audio sintético (--fake)".to_string(),
-            };
+            if !matches!(self.audio_state, CaptureState::Running { .. }) {
+                self.audio_state =
+                    CaptureState::Running { source: "audio sintético (--fake)".to_string() };
+            }
             return;
         }
 
@@ -332,14 +352,59 @@ impl VeeetApp {
                 .unwrap_or(Duration::from_secs(10));
             if stale > Duration::from_millis(150) {
                 // Sin paquetes nuevos: empujamos silencio para que la onda se aplane.
-                let frames = ((dt * 48_000.0).round() as usize).clamp(0, 4096);
-                let silence = vec![0.0; frames];
-                self.analyzer.push_samples(&silence);
+                let frames = ((dt * SAMPLE_RATE as f32).round() as usize).clamp(0, SILENCE.len());
+                self.analyzer.push_samples(&SILENCE[..frames]);
             }
         }
     }
 
+    /// Atajos de la ventana (no globales). Con un texto en edición no se
+    /// interceptan: Ctrl+Z y las flechas son del campo.
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, KeyboardShortcut, Modifiers};
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let shortcut = |mods: Modifiers, key: Key| {
+            ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(mods, key)))
+        };
+        // Con Shift primero: Ctrl+Z también coincidiría con Ctrl+Shift+Z.
+        let action = if shortcut(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+            || shortcut(Modifiers::COMMAND, Key::Y)
+        {
+            Some(MenuAction::Redo)
+        } else if shortcut(Modifiers::COMMAND, Key::Z) {
+            Some(MenuAction::Undo)
+        } else if shortcut(Modifiers::COMMAND, Key::S) {
+            Some(MenuAction::SaveScene)
+        } else {
+            None
+        };
+        if let Some(action) = action {
+            self.apply_menu_action(action);
+        }
+        if shortcut(Modifiers::NONE, Key::ArrowRight) {
+            self.step_preset(1);
+        } else if shortcut(Modifiers::NONE, Key::ArrowLeft) {
+            self.step_preset(-1);
+        } else if shortcut(Modifiers::NONE, Key::R) {
+            self.history.push(Snapshot::of(&self.config));
+            self.shuffle_next();
+        }
+    }
+
+    /// Pasa a la escena anterior o siguiente de la galería, como elegirla a
+    /// mano (sale del modo aleatorio).
+    fn step_preset(&mut self, delta: isize) {
+        let entries = self.presets.entries();
+        let n = entries.len() as isize;
+        let next = (self.presets.active_index() as isize + delta).rem_euclid(n) as usize;
+        let id = entries[next].preset.id.clone();
+        self.apply_menu_action(MenuAction::SelectPreset(id));
+    }
+
     fn handle_hotkeys(&mut self, ctx: &egui::Context) {
+        self.handle_shortcuts(ctx);
         if ctx.input(|input| input.key_pressed(egui::Key::F11)) {
             if self.config.mode == WindowMode::Fullscreen {
                 self.set_mode(WindowMode::Windowed);
@@ -353,14 +418,7 @@ impl VeeetApp {
                 HotkeyAction::ToggleVisible => {
                     self.user_visible = !self.user_visible;
                     self.force_placement = true;
-                    log::info!(
-                        "Ventana {}",
-                        if self.user_visible {
-                            "visible"
-                        } else {
-                            "oculta"
-                        }
-                    );
+                    log::info!("Ventana {}", if self.user_visible { "visible" } else { "oculta" });
                 }
                 HotkeyAction::CycleMode => {
                     let next = self.config.mode.next();
@@ -372,15 +430,9 @@ impl VeeetApp {
                         self.config.window.overlay_click_through = self.click_through;
                         log::info!(
                             "Click-through {}",
-                            if self.click_through {
-                                "activado"
-                            } else {
-                                "desactivado"
-                            }
+                            if self.click_through { "activado" } else { "desactivado" }
                         );
-                        if let Err(err) = self.config.save() {
-                            log::warn!("No se pudo guardar la config: {err:#}");
-                        }
+                        self.write_config();
                     }
                 }
                 HotkeyAction::ToggleDebug => {
@@ -429,7 +481,8 @@ impl VeeetApp {
         match self.config.mode {
             WindowMode::Windowed => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+                // Sin la barra de Windows: la app dibuja la suya.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
                     if self.config.window.always_on_top {
@@ -566,7 +619,18 @@ impl VeeetApp {
         }
         self.last_placement_at = now;
 
-        self.refresh_spotify(now);
+        // Buscar la ventana de Spotify enumera procesos: solo cuando algún
+        // modo la necesita.
+        let needs_spotify = match self.config.mode {
+            WindowMode::Windowed => self.config.window.follow_spotify,
+            WindowMode::Fullscreen => false,
+            WindowMode::Docked | WindowMode::Overlay => true,
+        };
+        if needs_spotify {
+            self.refresh_spotify(now);
+        } else {
+            self.spotify = None;
+        }
 
         match self.config.mode {
             WindowMode::Windowed => {
@@ -588,7 +652,7 @@ impl VeeetApp {
             WindowMode::Docked | WindowMode::Overlay => {
                 let ppp = ctx.pixels_per_point();
                 let placement =
-                    platform::compute_placement(&self.config, self.spotify.as_ref(), hwnd, ppp);
+                    platform::compute_placement(&self.config, self.spotify.as_ref(), ppp);
                 let show = self.user_visible && placement.visible;
                 self.set_window_visible(ctx, show);
                 if show {
@@ -619,7 +683,8 @@ impl VeeetApp {
         let Some(window) = frame.winit_window() else {
             return;
         };
-        if window.is_minimized().unwrap_or(false) {
+        // Maximizada no es la geometría de la ventana normal.
+        if window.is_minimized().unwrap_or(false) || window.is_maximized() {
             return;
         }
         let ppp = ctx.pixels_per_point();
@@ -658,15 +723,12 @@ impl VeeetApp {
         } else {
             (areas.work.right - width).max(areas.work.left)
         };
-        let y = spotify.rect.top.clamp(
-            areas.work.top,
-            (areas.work.bottom - height).max(areas.work.top),
-        );
+        let y = spotify
+            .rect
+            .top
+            .clamp(areas.work.top, (areas.work.bottom - height).max(areas.work.top));
 
         if own.left == x && own.top == y {
-            return;
-        }
-        if self.last_follow_pos == Some((x, y)) && own.left == x && own.top == y {
             return;
         }
         platform::set_window_position(hwnd, x, y);
@@ -713,14 +775,10 @@ impl VeeetApp {
             || self.show_menu
     }
 
-    /// Cierra un nivel del menú: primero el cajón, luego el dock.
-    /// Devuelve `false` si no había nada abierto.
+    /// Cierra el menú. Devuelve `false` si no estaba abierto.
     fn close_menu_step(&mut self) -> bool {
-        if self.show_menu && self.drawer_open {
-            self.drawer_open = false;
-            true
-        } else if self.show_menu {
-            self.apply_menu_action(MenuAction::Close, None);
+        if self.show_menu {
+            self.apply_menu_action(MenuAction::Close);
             true
         } else {
             false
@@ -743,6 +801,8 @@ impl VeeetApp {
             apps: &self.audio_apps,
             fps: self.fps,
             can_undo: self.history.can_undo(),
+            can_redo: self.history.can_redo(),
+            scene_state: self.presets.scene_state(),
             notice: self
                 .notice
                 .as_ref()
@@ -753,7 +813,6 @@ impl VeeetApp {
         let actions = dock::draw_dock(
             ui,
             content,
-            &mut self.drawer_open,
             &mut self.menu_tab,
             &mut self.config,
             &mut self.presets,
@@ -761,52 +820,44 @@ impl VeeetApp {
         );
         // Un gesto (arrastre de slider) termina al soltar el puntero.
         let gesture_active = ctx.input(|i| i.pointer.any_down());
-        let undoing = actions.contains(&MenuAction::Undo);
+        let undoing = actions.iter().any(|a| matches!(a, MenuAction::Undo | MenuAction::Redo));
         // Los textos de la biblioteca van directo al store.
-        self.presets.maybe_flush();
+        self.flush_presets();
         if !undoing {
             self.history.observe(before, &self.config, gesture_active);
         }
         for action in actions {
-            self.apply_menu_action(action, Some(&ctx));
+            self.apply_menu_action(action);
         }
     }
 
     /// Ejecuta los efectos que pide la UI.
-    fn apply_menu_action(&mut self, action: MenuAction, ctx: Option<&egui::Context>) {
+    fn apply_menu_action(&mut self, action: MenuAction) {
         match action {
             MenuAction::Close => {
                 self.show_menu = false;
-                self.drawer_open = false;
                 self.save_config();
             }
-            MenuAction::Save => self.save_config(),
-            MenuAction::Reset(tab) => {
+            MenuAction::Reset(tab, to) => {
                 self.history.push(Snapshot::of(&self.config));
-                history::reset_tab(&mut self.config, tab);
+                let saved = self.presets.saved_params().clone();
+                history::reset_tab(&mut self.config, tab, &saved, to);
                 if tab == MenuTab::Window {
                     self.force_placement = true;
                     self.last_follow_pos = None;
                     self.applied_topmost = None;
                 }
             }
-            MenuAction::Undo => {
-                if self.history.undo(&mut self.config) {
+            MenuAction::Undo | MenuAction::Redo => {
+                let done = if action == MenuAction::Undo {
+                    self.history.undo(&mut self.config)
+                } else {
+                    self.history.redo(&mut self.config)
+                };
+                if done {
                     self.force_placement = true;
                     self.last_follow_pos = None;
                     self.applied_topmost = None;
-                }
-            }
-            MenuAction::Hide => {
-                self.user_visible = false;
-                self.show_menu = false;
-                self.drawer_open = false;
-                self.force_placement = true;
-            }
-            MenuAction::Quit => {
-                self.save_config();
-                if let Some(ctx) = ctx {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
             MenuAction::SetMode(mode) => self.set_mode(mode),
@@ -822,19 +873,6 @@ impl VeeetApp {
                 self.select_preset(&id, true);
                 self.shuffle.restart();
             }
-            MenuAction::SelectPresetVariant { engine, variant } => {
-                // Igual que elegir una escena, pero además fija la variante
-                // del motor (forma de Esfera, modo de Plenóptico).
-                self.config.shuffle.enabled = false;
-                let id = crate::preset::builtin_id(engine);
-                self.select_preset(&id, true);
-                match engine {
-                    VisualPreset::Sphere => self.config.visual.sphere_mode = variant,
-                    VisualPreset::Plenoptic => self.config.visual.plen_mode = variant,
-                    _ => {}
-                }
-                self.shuffle.restart();
-            }
             MenuAction::ShuffleNext => self.shuffle.skip(),
             MenuAction::CheckUpdate => {
                 self.update_notified = false;
@@ -843,6 +881,37 @@ impl VeeetApp {
             MenuAction::ApplyUpdate => {
                 self.set_notice("Descargando la actualización…");
                 self.updater.apply();
+            }
+            MenuAction::SaveScene => {
+                self.save_config();
+                self.presets.sync_params(&self.config.visual);
+                if self.presets.save_active() {
+                    self.set_notice("Escena guardada");
+                    self.schedule_thumbnail(Duration::from_millis(300));
+                } else {
+                    self.set_notice("Ajustes guardados");
+                }
+            }
+            MenuAction::DiscardScene => {
+                self.history.push(Snapshot::of(&self.config));
+                self.config.visual = self.presets.discard_active();
+                self.set_notice("Cambios descartados: volvió lo guardado");
+            }
+            MenuAction::RestoreFactory => {
+                self.history.push(Snapshot::of(&self.config));
+                self.config.visual = VisualCfg::defaults_for(self.config.visual.preset);
+                self.set_notice("Valores de fábrica: guarda si te quedas con ellos");
+            }
+            MenuAction::SaveSceneAsNew => {
+                self.history.push(Snapshot::of(&self.config));
+                self.presets.sync_params(&self.config.visual);
+                let id = self.presets.save_as_new();
+                // La escena de origen vuelve a lo guardado: los cambios se
+                // fueron a la nueva.
+                self.config.visual = self.presets.saved_params().clone();
+                self.select_preset(&id, false);
+                self.menu_tab = MenuTab::Library;
+                self.set_notice("Escena nueva creada: ponle nombre en «Mis presets»");
             }
             MenuAction::NewPreset(engine) => {
                 self.presets.sync_params(&self.config.visual);
@@ -884,6 +953,12 @@ impl VeeetApp {
                     .unwrap_or_default();
                 self.import_files(&files);
             }
+            MenuAction::OpenWebsite => {
+                let url = crate::ui::titlebar::CREDIT_URL;
+                if let Err(err) = std::process::Command::new("explorer").arg(url).spawn() {
+                    log::warn!("No se pudo abrir {url}: {err}");
+                }
+            }
             MenuAction::OpenMarketFolder => {
                 let dir = self.presets.market_dir();
                 if let Err(err) = std::fs::create_dir_all(&dir)
@@ -894,7 +969,7 @@ impl VeeetApp {
             }
             MenuAction::RescanMarket => {
                 self.presets.sync_params(&self.config.visual);
-                self.presets.scan(crate::preset::Origin::Market);
+                self.presets.rescan_market();
                 self.adopt_active();
                 self.set_notice("Galería actualizada");
             }
@@ -903,17 +978,9 @@ impl VeeetApp {
 
     /// Modo aleatorio: pasa a otro de los presets elegidos.
     fn shuffle_next(&mut self) {
-        let ids: Vec<&str> = self
-            .presets
-            .entries()
-            .iter()
-            .map(|e| e.preset.id.as_str())
-            .collect();
+        let ids: Vec<&str> = self.presets.entries().iter().map(|e| e.preset.id.as_str()).collect();
         let candidates = shuffle::candidates(&self.config.shuffle, &ids);
-        let next = self
-            .shuffle
-            .pick(&candidates, self.presets.active_id())
-            .map(str::to_string);
+        let next = self.shuffle.pick(&candidates, self.presets.active_id()).map(str::to_string);
         if let Some(id) = next {
             self.select_preset(&id, false);
         }
@@ -929,6 +996,10 @@ impl VeeetApp {
         if let Some(params) = self.presets.select(id) {
             self.config.visual = params;
             self.config.active_preset = id.to_string();
+            // Un preset propio sin miniatura la gana tras unos segundos.
+            if !self.presets.active().thumbnail().exists() {
+                self.schedule_thumbnail(Duration::from_secs(3));
+            }
         }
     }
 
@@ -938,8 +1009,6 @@ impl VeeetApp {
         self.config.visual = self.presets.active_params().clone();
     }
 
-    /// Lleva los cambios de la copia de trabajo al store. Si deshacer
-    /// cambió el preset activo, primero se cambia de preset.
     /// Búsqueda inicial de versión nueva, aviso y cierre tras reemplazar el exe.
     fn poll_updates(&mut self, ctx: &egui::Context) {
         if !self.update_checked_at_start {
@@ -971,6 +1040,8 @@ impl VeeetApp {
         }
     }
 
+    /// Lleva los cambios de la copia de trabajo al store. Si deshacer
+    /// cambió el preset activo, primero se cambia de preset.
     fn sync_presets(&mut self) {
         if self.config.active_preset != self.presets.active_id() {
             let id = self.config.active_preset.clone();
@@ -980,7 +1051,21 @@ impl VeeetApp {
             }
         }
         self.presets.sync_params(&self.config.visual);
+        self.flush_presets();
+    }
+
+    /// Escribe el borrador del preset activo si ya toca (en silencio: lo
+    /// guardado solo cambia con «Guardar»).
+    fn flush_presets(&mut self) {
         self.presets.maybe_flush();
+    }
+
+    /// Captura la miniatura del preset activo en `delay` si es del usuario
+    /// (los de fábrica e importados no se guardan así).
+    fn schedule_thumbnail(&mut self, delay: Duration) {
+        if self.presets.active().origin == crate::preset::Origin::User {
+            self.thumbnail_due = Some(Instant::now() + delay);
+        }
     }
 
     fn set_notice(&mut self, text: &str) {
@@ -1061,7 +1146,14 @@ impl VeeetApp {
     fn save_config(&mut self) {
         self.presets.sync_params(&self.config.visual);
         self.presets.flush();
-        if let Err(err) = self.config.save() {
+        self.write_config();
+    }
+
+    /// Escribe config.toml sin los cambios de las variables de entorno.
+    fn write_config(&self) {
+        let mut out = self.config.clone();
+        self.env_overrides.undo(&mut out);
+        if let Err(err) = out.save() {
             log::warn!("No se pudo guardar la config: {err:#}");
         }
     }
@@ -1071,13 +1163,7 @@ impl VeeetApp {
             .spotify
             .as_ref()
             .map(|s| {
-                format!(
-                    "'{}' {}x{} min={}",
-                    s.title,
-                    s.rect.width(),
-                    s.rect.height(),
-                    s.minimized
-                )
+                format!("'{}' {}x{} min={}", s.title, s.rect.width(), s.rect.height(), s.minimized)
             })
             .unwrap_or_else(|| "no encontrado".to_string());
 
@@ -1093,26 +1179,18 @@ impl VeeetApp {
             self.analysis.beat,
             self.analysis.beat_env,
             self.analysis.silent,
-            if self.config.window.follow_spotify {
-                "sí"
-            } else {
-                "no"
-            },
+            if self.config.window.follow_spotify { "sí" } else { "no" },
             if self.user_visible { "sí" } else { "no" },
             self.hwnd.map(|h| h.0 as isize),
         );
 
         let font = egui::FontId::monospace(12.5);
-        let galley = ui
-            .painter()
-            .layout_no_wrap(text, font, egui::Color32::WHITE);
+        let galley = ui.painter().layout_no_wrap(text, font, egui::Color32::WHITE);
         let pad = 10.0;
         let pos = rect.left_top() + egui::vec2(14.0, 14.0);
         let bg = egui::Rect::from_min_size(pos, galley.size() + egui::vec2(pad * 2.0, pad * 2.0));
-        ui.painter()
-            .rect_filled(bg, 8.0, egui::Color32::from_black_alpha(185));
-        ui.painter()
-            .galley(pos + egui::vec2(pad, pad), galley, egui::Color32::WHITE);
+        ui.painter().rect_filled(bg, 8.0, egui::Color32::from_black_alpha(185));
+        ui.painter().galley(pos + egui::vec2(pad, pad), galley, egui::Color32::WHITE);
     }
 }
 
@@ -1130,10 +1208,7 @@ impl eframe::App for VeeetApp {
         let visible = window_content_rect(&ctx, frame);
         ui.painter().rect_filled(visible, 0.0, egui::Color32::BLACK);
         ui.painter()
-            .add(eframe::egui_wgpu::Callback::new_paint_callback(
-                visible,
-                render::WaveCallback,
-            ));
+            .add(eframe::egui_wgpu::Callback::new_paint_callback(visible, render::WaveCallback));
 
         let now = Instant::now();
         let show_handle = !self.show_menu
@@ -1152,10 +1227,35 @@ impl eframe::App for VeeetApp {
         if !dropped.is_empty() {
             self.import_files(&dropped);
             self.show_menu = true;
-            self.drawer_open = true;
             self.last_ui_interaction = now;
         }
-        if show_handle && dock::draw_handle(ui, visible, self.config.visual.preset).clicked() {
+        // Modo ventana: barra de título propia, que aparece al mover el
+        // mouse sobre la ventana y se esconde sola.
+        let windowed = self.config.mode == WindowMode::Windowed;
+        let pointer_in = ctx.input(|i| i.pointer.hover_pos().is_some());
+        let bar_wanted = windowed
+            && (self.show_menu
+                || (pointer_in && now.duration_since(self.last_ui_interaction) < UI_HIDE_DELAY));
+        let bar_t =
+            ctx.animate_bool_with_time(egui::Id::unique("veeet-titlebar"), bar_wanted, 0.18);
+        if bar_t > 0.0 && bar_t < 1.0 {
+            ctx.request_repaint();
+        }
+        let scene = self.presets.active().preset.name.clone();
+        if titlebar::draw(ui, visible, bar_t, &scene) == Some(titlebar::TitleAction::Fullscreen) {
+            self.set_mode(WindowMode::Fullscreen);
+        }
+        // Lo de la app empieza debajo de la barra, para no taparse.
+        let below_bar = if windowed {
+            egui::Rect::from_min_max(
+                egui::pos2(visible.left(), visible.top() + titlebar::TITLE_H),
+                visible.max,
+            )
+        } else {
+            visible
+        };
+
+        if show_handle && dock::draw_handle(ui, below_bar).clicked() {
             self.show_menu = true;
             self.last_ui_interaction = now;
         }
@@ -1163,13 +1263,41 @@ impl eframe::App for VeeetApp {
             self.draw_debug(ui, visible);
         }
         if self.show_menu {
-            self.draw_menu(ui, visible);
+            self.draw_menu(ui, below_bar);
+        } else if let Some((text, at)) = &self.notice
+            && at.elapsed() < NOTICE_DURATION
+        {
+            // Con el menú cerrado, los avisos flotan abajo al centro.
+            toast(ui, visible, text, false);
+            ctx.request_repaint_after(NOTICE_DURATION);
+        }
+        if self.comparing {
+            toast(ui, visible, "Fábrica · suelta C para volver a tus ajustes", true);
+        }
+        // Al final, para que los bordes ganen al resto al redimensionar.
+        if windowed {
+            titlebar::resize_edges(ui, visible);
         }
     }
 
     fn on_exit(&mut self) {
         self.save_config();
     }
+}
+
+/// Aviso flotante sobre la escena: arriba (`top`) o abajo, al centro.
+fn toast(ui: &egui::Ui, area: egui::Rect, text: &str, top: bool) {
+    let painter = ui.painter();
+    let galley = painter.layout_no_wrap(
+        text.to_string(),
+        egui::FontId::proportional(13.0),
+        egui::Color32::from_gray(235),
+    );
+    let size = galley.size() + egui::vec2(28.0, 16.0);
+    let y = if top { area.top() + 24.0 } else { area.bottom() - 24.0 - size.y };
+    let rect = egui::Rect::from_min_size(egui::pos2(area.center().x - size.x * 0.5, y), size);
+    painter.rect_filled(rect, 10.0, egui::Color32::from_black_alpha(190));
+    painter.galley(rect.min + egui::vec2(14.0, 8.0), galley, egui::Color32::WHITE);
 }
 
 fn window_content_rect(ctx: &egui::Context, frame: &eframe::Frame) -> egui::Rect {
@@ -1187,12 +1315,53 @@ fn window_content_rect(ctx: &egui::Context, frame: &eframe::Frame) -> egui::Rect
     ctx.content_rect()
 }
 
-/// Variable de entorno `VEEET_<name>`; acepta también el prefijo anterior
-/// `AURORA_<name>`.
-pub fn env_var(name: &str) -> Option<String> {
-    std::env::var(format!("VEEET_{name}"))
-        .or_else(|_| std::env::var(format!("AURORA_{name}")))
-        .ok()
+/// Ajustes de config.toml que pueden pisar las variables de entorno.
+#[derive(Clone, PartialEq)]
+struct EnvFields {
+    mode: WindowMode,
+    target_process: String,
+    audio_process: String,
+    audio_mode: CaptureMode,
+}
+
+impl EnvFields {
+    fn of(config: &Config) -> Self {
+        Self {
+            mode: config.mode,
+            target_process: config.window.target_process.clone(),
+            audio_process: config.audio.process.clone(),
+            audio_mode: config.audio.mode,
+        }
+    }
+
+    fn write(&self, config: &mut Config) {
+        config.mode = self.mode;
+        config.window.target_process.clone_from(&self.target_process);
+        config.audio.process.clone_from(&self.audio_process);
+        config.audio.mode = self.audio_mode;
+    }
+}
+
+/// Valores antes y después de aplicar `VEEET_*`. Al guardar se vuelve a los
+/// de antes, salvo que el usuario los haya cambiado desde el menú.
+#[derive(Default)]
+struct EnvOverrides(Option<(EnvFields, EnvFields)>);
+
+impl EnvOverrides {
+    fn apply(config: &mut Config) -> Self {
+        let before = EnvFields::of(config);
+        apply_env_overrides(config);
+        let after = EnvFields::of(config);
+        Self((before != after).then_some((before, after)))
+    }
+
+    fn undo(&self, config: &mut Config) {
+        if let Some((before, after)) = &self.0
+            && EnvFields::of(config) == *after
+        {
+            before.write(config);
+        }
+    }
 }
 
 fn apply_env_overrides(config: &mut Config) {
@@ -1233,10 +1402,7 @@ fn apply_env_preset(presets: &mut PresetStore, config: &mut Config, value: &str)
     let id = presets
         .find(value)
         .or_else(|| {
-            presets
-                .entries()
-                .iter()
-                .position(|e| e.preset.name.eq_ignore_ascii_case(value))
+            presets.entries().iter().position(|e| e.preset.name.eq_ignore_ascii_case(value))
         })
         .map(|i| presets.entries()[i].preset.id.clone())
         .or_else(|| VisualPreset::from_alias(value).map(builtin_id))

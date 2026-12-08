@@ -123,10 +123,7 @@ impl SessionMonitor {
             }
         };
 
-        if sessions
-            .iter()
-            .any(|(pid, _)| !self.procs.contains_key(pid))
-        {
+        if sessions.iter().any(|(pid, _)| !self.procs.contains_key(pid)) {
             self.refresh_procs();
         }
 
@@ -164,33 +161,13 @@ impl SessionMonitor {
 
     fn refresh_procs(&mut self) {
         // Refrescar la tabla de procesos es caro; como mucho cada 2 s.
-        if self
-            .last_proc_refresh
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
-        {
+        if self.last_proc_refresh.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
             return;
         }
         self.last_proc_refresh = Some(Instant::now());
-        let Ok(mut sys) = sysinfo::System::new() else {
-            return;
-        };
-        sys.refresh_processes_specifics(
-            sysinfo::ProcessesToUpdate::All,
-            true,
-            sysinfo::ProcessRefreshKind::nothing(),
-        );
-        self.procs = sys
-            .processes()
-            .iter()
-            .map(|(pid, process)| {
-                (
-                    pid.as_u32(),
-                    ProcInfo {
-                        exe: process.name().to_string_lossy().into_owned(),
-                        parent: process.parent().map(|p| p.as_u32()),
-                    },
-                )
-            })
+        self.procs = crate::platform::processes()
+            .into_iter()
+            .map(|p| (p.pid, ProcInfo { exe: p.exe, parent: p.parent }))
             .collect();
     }
 
@@ -213,10 +190,7 @@ impl SessionMonitor {
     }
 
     fn refresh_titles(&mut self, apps: &[AudioApp]) {
-        if self
-            .last_titles
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(1500))
-        {
+        if self.last_titles.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
             return;
         }
         self.last_titles = Some(Instant::now());
@@ -294,18 +268,11 @@ fn window_titles(wanted: &HashSet<String>) -> HashMap<String, String> {
     if wanted.is_empty() {
         return HashMap::new();
     }
-    let mut ctx = TitleCtx {
-        wanted,
-        exes: HashMap::new(),
-        best: HashMap::new(),
-    };
+    let mut ctx = TitleCtx { wanted, exes: HashMap::new(), best: HashMap::new() };
     unsafe {
         let _ = EnumWindows(Some(enum_title), LPARAM(&mut ctx as *mut _ as isize));
     }
-    ctx.best
-        .into_iter()
-        .map(|(exe, (_, title))| (exe, title))
-        .collect()
+    ctx.best.into_iter().map(|(exe, (_, title))| (exe, title)).collect()
 }
 
 unsafe extern "system" fn enum_title(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -387,11 +354,7 @@ const CANDIDATE_HOLD: Duration = Duration::from_millis(350);
 
 impl AutoPicker {
     pub fn new(preferred: &str) -> Self {
-        Self {
-            preferred: preferred.to_string(),
-            current_silent_since: None,
-            candidate: None,
-        }
+        Self { preferred: preferred.to_string(), current_silent_since: None, candidate: None }
     }
 
     /// Fuente inicial: la app más fuerte que suene; si no suena nada, la
@@ -401,15 +364,8 @@ impl AutoPicker {
         self.candidate = None;
         apps.iter()
             .filter(|a| a.is_active())
-            .max_by(|a, b| {
-                self.rank(a)
-                    .cmp(&self.rank(b))
-                    .then(a.peak.total_cmp(&b.peak))
-            })
-            .or_else(|| {
-                apps.iter()
-                    .find(|a| a.exe.eq_ignore_ascii_case(&self.preferred))
-            })
+            .max_by(|a, b| self.rank(a).cmp(&self.rank(b)).then(a.peak.total_cmp(&b.peak)))
+            .or_else(|| apps.iter().find(|a| a.exe.eq_ignore_ascii_case(&self.preferred)))
             .cloned()
     }
 
@@ -441,11 +397,7 @@ impl AutoPicker {
         let best = apps
             .iter()
             .filter(|a| a.is_active() && Some(a.root_pid) != current)
-            .max_by(|a, b| {
-                self.rank(a)
-                    .cmp(&self.rank(b))
-                    .then(a.peak.total_cmp(&b.peak))
-            });
+            .max_by(|a, b| self.rank(a).cmp(&self.rank(b)).then(a.peak.total_cmp(&b.peak)));
         let Some(best) = best else {
             self.candidate = None;
             return None;
@@ -466,10 +418,7 @@ impl AutoPicker {
     /// Orden de preferencia: apps reales antes que reenviadores; entre ellas,
     /// la preferida (Spotify) primero.
     fn rank(&self, app: &AudioApp) -> (bool, bool) {
-        (
-            !app.is_relay(),
-            app.exe.eq_ignore_ascii_case(&self.preferred),
-        )
+        (!app.is_relay(), app.exe.eq_ignore_ascii_case(&self.preferred))
     }
 }
 
@@ -478,12 +427,7 @@ mod tests {
     use super::*;
 
     fn app(exe: &str, pid: u32, peak: f32) -> AudioApp {
-        AudioApp {
-            exe: exe.to_string(),
-            root_pid: pid,
-            peak,
-            title: String::new(),
-        }
+        AudioApp { exe: exe.to_string(), root_pid: pid, peak, title: String::new() }
     }
 
     /// Llama a `update` durante `ms` y devuelve el primer cambio.

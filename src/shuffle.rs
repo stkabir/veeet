@@ -33,17 +33,19 @@ pub struct Step {
     pub switch: bool,
 }
 
+impl Default for Shuffle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Shuffle {
     pub fn new() -> Self {
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
             .unwrap_or(0x1234_5678);
-        Self {
-            phase: Phase::Playing,
-            elapsed: 0.0,
-            rng: seed | 1,
-        }
+        Self { phase: Phase::Playing, elapsed: 0.0, rng: seed | 1 }
     }
 
     /// El usuario eligió un preset a mano: el próximo cambio cuenta desde ya.
@@ -77,22 +79,14 @@ impl Shuffle {
             Phase::Playing => {
                 self.elapsed += dt;
                 if cfg.enabled && self.elapsed >= cfg.interval_secs {
-                    if cfg.wait_for_beat {
-                        Phase::Waiting(0.0)
-                    } else {
-                        Phase::FadingOut(0.0)
-                    }
+                    if cfg.wait_for_beat { Phase::Waiting(0.0) } else { Phase::FadingOut(0.0) }
                 } else {
                     Phase::Playing
                 }
             }
             Phase::Waiting(w) => {
                 let w = w + dt;
-                if beat || w >= BEAT_WAIT {
-                    Phase::FadingOut(0.0)
-                } else {
-                    Phase::Waiting(w)
-                }
+                if beat || w >= BEAT_WAIT { Phase::FadingOut(0.0) } else { Phase::Waiting(w) }
             }
             Phase::FadingOut(t) => {
                 let t = t + dt;
@@ -106,11 +100,7 @@ impl Shuffle {
             }
             Phase::FadingIn(t) => {
                 let t = t + dt;
-                if t >= half {
-                    Phase::Playing
-                } else {
-                    Phase::FadingIn(t)
-                }
+                if t >= half { Phase::Playing } else { Phase::FadingIn(t) }
             }
         };
         let fade = match self.phase {
@@ -120,20 +110,13 @@ impl Shuffle {
             Phase::FadingOut(_) => 0.0,
             Phase::Playing | Phase::Waiting(_) => 1.0,
         };
-        Step {
-            fade: fade.clamp(0.0, 1.0),
-            switch,
-        }
+        Step { fade: fade.clamp(0.0, 1.0), switch }
     }
 
     /// Elige al azar el próximo preset entre `candidates`, sin repetir el
     /// actual. `None` si no hay otro.
     pub fn pick<'a>(&mut self, candidates: &[&'a str], current: &str) -> Option<&'a str> {
-        let others: Vec<&'a str> = candidates
-            .iter()
-            .copied()
-            .filter(|id| *id != current)
-            .collect();
+        let others: Vec<&'a str> = candidates.iter().copied().filter(|id| *id != current).collect();
         if others.is_empty() {
             return None;
         }
@@ -155,11 +138,7 @@ pub fn candidates<'a>(cfg: &ShuffleCfg, all_ids: &[&'a str]) -> Vec<&'a str> {
     if cfg.all {
         all_ids.to_vec()
     } else {
-        all_ids
-            .iter()
-            .copied()
-            .filter(|id| cfg.presets.iter().any(|p| p == id))
-            .collect()
+        all_ids.iter().copied().filter(|id| cfg.presets.iter().any(|p| p == id)).collect()
     }
 }
 
@@ -218,10 +197,7 @@ mod tests {
 
     #[test]
     fn waits_for_beat() {
-        let c = ShuffleCfg {
-            wait_for_beat: true,
-            ..cfg()
-        };
+        let c = ShuffleCfg { wait_for_beat: true, ..cfg() };
         let mut s = Shuffle::new();
         for _ in 0..30 {
             assert!(!s.step(0.05, &c, false).switch);
@@ -234,10 +210,7 @@ mod tests {
 
     #[test]
     fn disabled_does_nothing() {
-        let c = ShuffleCfg {
-            enabled: false,
-            ..cfg()
-        };
+        let c = ShuffleCfg { enabled: false, ..cfg() };
         let mut s = Shuffle::new();
         for _ in 0..100 {
             let step = s.step(0.1, &c, true);

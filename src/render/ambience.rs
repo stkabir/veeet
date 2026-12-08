@@ -5,7 +5,7 @@
 use bytemuck::{Pod, Zeroable};
 
 use crate::audio::AnalysisFrame;
-use crate::config::VisualCfg;
+use crate::visual::VisualCfg;
 
 /// Uniform de `fs_ambience`. Debe coincidir campo a campo con
 /// `AmbienceParams` en `ambience.wgsl` (112 B).

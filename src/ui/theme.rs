@@ -1,10 +1,8 @@
 //! Tokens del dock. Superficies de obsidiana que se separan por pasos de
-//! luminosidad mínimos, bordes capilares y un único acento que cambia de
-//! temperatura con el preset activo.
+//! luminosidad mínimos, bordes capilares y los tres colores del logo
+//! repartidos 60/30/10.
 
 use eframe::egui::{self, Color32, FontFamily, FontId};
-
-use crate::config::VisualPreset;
 
 /// Superficie base del dock.
 pub const OBSIDIAN: Color32 = Color32::from_rgb(10, 12, 16);
@@ -14,10 +12,12 @@ pub const SLATE: Color32 = Color32::from_rgb(14, 17, 22);
 pub const WELL: Color32 = Color32::from_rgb(5, 7, 10);
 
 /// Texto en cuatro niveles de lectura.
-pub const INK: Color32 = Color32::from_gray(238);
-pub const INK_SOFT: Color32 = Color32::from_gray(195);
-pub const INK_MUTED: Color32 = Color32::from_gray(135);
-pub const INK_FAINT: Color32 = Color32::from_gray(95);
+/// Más separados y claros que antes: el panel es translúcido y el texto
+/// debe leerse sobre el visualizador.
+pub const INK: Color32 = Color32::from_gray(250);
+pub const INK_SOFT: Color32 = Color32::from_gray(218);
+pub const INK_MUTED: Color32 = Color32::from_gray(172);
+pub const INK_FAINT: Color32 = Color32::from_gray(138);
 
 /// Bordes capilares: reposo, hover y énfasis.
 pub const EDGE_REST: u8 = 12;
@@ -26,27 +26,13 @@ pub const EDGE_HOVER: u8 = 26;
 /// Texto oscuro sobre el acento.
 pub const ON_ACCENT: Color32 = Color32::from_rgb(8, 10, 13);
 
-/// Cada preset tiene su temperatura. El acento solo aparece en el control
-/// activo.
-pub fn preset_accent(preset: VisualPreset) -> Color32 {
-    match preset {
-        VisualPreset::WavyForm3 => Color32::from_rgb(96, 226, 255),
-        VisualPreset::WaveRing => Color32::from_rgb(255, 178, 92),
-        VisualPreset::Alchemy => Color32::from_rgb(110, 235, 170),
-        VisualPreset::Ambience => Color32::from_rgb(178, 140, 255),
-        VisualPreset::Scope => Color32::from_rgb(150, 255, 100),
-        VisualPreset::Niagara => Color32::from_rgb(90, 225, 225),
-        VisualPreset::Windmill => Color32::from_rgb(255, 140, 110),
-        VisualPreset::XMarks => Color32::from_rgb(255, 214, 80),
-        VisualPreset::Particles => Color32::from_rgb(255, 120, 200),
-        VisualPreset::Corona => Color32::from_rgb(255, 170, 60),
-        VisualPreset::Spikes => Color32::from_rgb(164, 235, 12),
-        VisualPreset::Sphere => Color32::from_rgb(110, 160, 255),
-        VisualPreset::Gravity => Color32::from_rgb(200, 120, 255),
-        VisualPreset::Plenoptic => Color32::from_rgb(120, 190, 255),
-        VisualPreset::Attractor => Color32::from_rgb(80, 230, 200),
-    }
-}
+/// Colores del logo, repartidos 60/30/10 en el menú.
+/// Primario (60): todo control con valor o estado activo.
+pub const BRAND_CYAN: Color32 = Color32::from_rgb(0x5E, 0xE0, 0xE6);
+/// Secundario (30): estructura y navegación.
+pub const BRAND_BLUE: Color32 = Color32::from_rgb(0x8B, 0xB6, 0xF2);
+/// Toque (10): avisos puntuales y la acción principal.
+pub const BRAND_VIOLET: Color32 = Color32::from_rgb(0xB9, 0x8C, 0xFF);
 
 pub fn hairline(alpha: u8) -> Color32 {
     Color32::from_white_alpha(alpha)
@@ -98,9 +84,7 @@ pub fn apply_style(ui: &mut egui::Ui, accent: Color32) {
 
     let style = ui.style_mut();
     style.text_styles.insert(egui::TextStyle::Body, body(11.0));
-    style
-        .text_styles
-        .insert(egui::TextStyle::Button, body(11.0));
+    style.text_styles.insert(egui::TextStyle::Button, body(11.0));
     style.text_styles.insert(egui::TextStyle::Small, body(9.5));
     style.spacing.scroll.bar_width = 4.0;
     style.spacing.scroll.floating = true;

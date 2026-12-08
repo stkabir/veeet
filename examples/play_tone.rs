@@ -7,18 +7,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = initialize_mta();
     let enumerator = DeviceEnumerator::new()?;
     let device = enumerator.get_default_device(Direction::Render)?;
-    println!(
-        "reproduciendo en: {}",
-        device.get_friendlyname().unwrap_or_default()
-    );
+    println!("reproduciendo en: {}", device.get_friendlyname().unwrap_or_default());
 
     let mut client = device.get_iaudioclient()?;
     let channels = 2usize;
     let format = WaveFormat::new(32, 32, SampleType::Float, 48_000, channels, None);
-    let mode = StreamMode::EventsShared {
-        autoconvert: true,
-        buffer_duration_hns: 200_000,
-    };
+    let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 200_000 };
     client.initialize_client(&format, Direction::Render, mode, None)?;
 
     let event = client.set_get_eventhandle()?;

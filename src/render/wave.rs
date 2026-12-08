@@ -1,4 +1,6 @@
 use std::mem::size_of;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 mod fx;
 
@@ -7,7 +9,7 @@ use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 
 use crate::audio::AnalysisFrame;
-use crate::config::{VisualCfg, VisualPreset};
+use crate::visual::{VisualCfg, VisualPreset};
 
 use super::alchemy::{AlchemyMotion, FeedbackParams};
 use super::ambience::{AmbienceMotion, AmbienceParams};
@@ -65,7 +67,7 @@ struct BloomParams {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct FinalParams {
     exposure: f32,
-    black_bg: f32,
+    _pad0: f32,
     grid_enabled: f32,
     grid_rows: f32,
     grid_overlap: f32,
@@ -122,15 +124,8 @@ impl Default for ColorGrade {
 }
 
 fn srgb_to_linear(c: [u8; 3]) -> [f32; 4] {
-    let f = |v: u8| {
-        let v = v as f32 / 255.0;
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    [f(c[0]), f(c[1]), f(c[2]), 1.0]
+    let [r, g, b] = c.map(|v| palette::srgb_to_linear(v as f32 / 255.0));
+    [r, g, b, 1.0]
 }
 
 struct Offscreen {
@@ -157,6 +152,36 @@ struct Offscreen {
     final_bind: wgpu::BindGroup,
 }
 
+/// Tamaño de las miniaturas de escena, en píxeles.
+pub const THUMBNAIL_SIZE: [u32; 2] = [192, 108];
+
+/// Estado de la captura de una miniatura.
+enum Thumbnail {
+    Idle,
+    /// Se pidió: se dibuja al final del próximo `prepare`.
+    Requested,
+    /// Copiada a este buffer; falta mapearlo (ya se envió el comando).
+    Copying(wgpu::Buffer),
+    /// Mapeándose; la bandera avisa cuando está listo.
+    Mapping(wgpu::Buffer, Arc<AtomicBool>),
+    Ready(Vec<u8>),
+}
+
+/// Lo que el render necesita de cada cuadro, además del audio y la escena.
+#[derive(Clone, Copy, Debug)]
+pub struct SceneInput {
+    /// Tamaño del área de la escena, en píxeles físicos.
+    pub size_px: [f32; 2],
+    pub pixels_per_point: f32,
+    /// Reloj de la escena en segundos (fase de las animaciones).
+    pub time: f32,
+    /// Segundos de escena desde el cuadro anterior: mueve la física y las
+    /// estelas (0 congela).
+    pub dt: f32,
+    /// 0..1: fundido de la escena (el del modo aleatorio).
+    pub fade: f32,
+}
+
 pub struct WaveRenderer {
     vertex_buffer: wgpu::Buffer,
     globals_buffer: wgpu::Buffer,
@@ -172,6 +197,9 @@ pub struct WaveRenderer {
     bloom_pipeline: wgpu::RenderPipeline,
     add_pipeline: wgpu::RenderPipeline,
     final_pipeline: wgpu::RenderPipeline,
+    /// Formato del destino del pase final (el de egui).
+    target_format: wgpu::TextureFormat,
+    thumbnail: Thumbnail,
     alchemy_pipeline: wgpu::RenderPipeline,
     alchemy_layout: wgpu::BindGroupLayout,
     alchemy_buffer: wgpu::Buffer,
@@ -187,7 +215,6 @@ pub struct WaveRenderer {
     vertex_count: u32,
     glow: f32,
     exposure: f32,
-    black_bg: f32,
     grid_enabled: f32,
     grid_rows: f32,
     grid_overlap: f32,
@@ -199,17 +226,14 @@ pub struct WaveRenderer {
     scratch: Vec<f32>,
     /// Ambiente: audio suavizado, flujo de las nubes y su uniform.
     ambience_pipeline: wgpu::RenderPipeline,
-    /// Misma shader con mezcla aditiva: la nebulosa del Huracán se suma a la
-    /// escena después del feedback, así no se acumula en las estelas.
     ambience_buffer: wgpu::Buffer,
     ambience_bind: wgpu::BindGroup,
     ambience_motion: AmbienceMotion,
     ambience_params: AmbienceParams,
-    ambience_mode: AmbienceMode,
-    ambience_last_time: f32,
+    /// La escena es el shader de pantalla completa de Ambiente.
+    ambience: bool,
     /// Ciclo de modos de Alquimia.
     alchemy_motion: AlchemyMotion,
-    alchemy_last_time: f32,
     /// Estado de los presets con feedback (Anillo, Ocean Mist, Scope,
     /// Battery, Huracán).
     fx: fx::FxState,
@@ -225,12 +249,11 @@ pub struct WaveRenderer {
     dirty: bool,
 }
 
-/// Cómo entra el shader de pantalla completa (`ambience.wgsl`) en el frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AmbienceMode {
-    Off,
-    /// Reemplaza la escena (Ambiente).
-    Replace,
+/// Shader de un pase de pantalla completa, con el vértice compartido.
+macro_rules! fullscreen_shader {
+    ($file:literal) => {
+        concat!(include_str!("fullscreen.wgsl"), include_str!($file))
+    };
 }
 
 impl WaveRenderer {
@@ -245,33 +268,33 @@ impl WaveRenderer {
         });
         let highpass_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("veeet highpass shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("highpass.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(fullscreen_shader!("highpass.wgsl").into()),
         });
         let blur_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("veeet blur shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("blur.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(fullscreen_shader!("blur.wgsl").into()),
         });
         let bloom_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("veeet bloom composite shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("bloom.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(fullscreen_shader!("bloom.wgsl").into()),
         });
         let copy_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("veeet copy shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("copy.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(fullscreen_shader!("copy.wgsl").into()),
         });
         let final_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("veeet final shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("final.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(fullscreen_shader!("final.wgsl").into()),
         });
 
         let alchemy_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("veeet alchemy shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("alchemy.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(fullscreen_shader!("alchemy.wgsl").into()),
         });
 
         let ambience_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("veeet ambience shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("ambience.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(fullscreen_shader!("ambience.wgsl").into()),
         });
 
         let samples = if adapter
@@ -348,12 +371,7 @@ impl WaveRenderer {
         // alchemy.wgsl: prev_tex (0), scene_tex (1), samp (2), fb (3).
         let alchemy_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("veeet alchemy layout"),
-            entries: &[
-                texture_entry(0),
-                texture_entry(1),
-                sampler_entry(2),
-                uniform_entry(3),
-            ],
+            entries: &[texture_entry(0), texture_entry(1), sampler_entry(2), uniform_entry(3)],
         });
         let alchemy_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -557,10 +575,8 @@ impl WaveRenderer {
         let highpass_buffer = make_uniform("veeet highpass", size_of::<HighPassParams>() as u64);
         let mut blur_buffers = Vec::with_capacity(BLOOM_MIPS * 2);
         for i in 0..BLOOM_MIPS * 2 {
-            blur_buffers.push(make_uniform(
-                &format!("veeet blur {i}"),
-                size_of::<BlurParams>() as u64,
-            ));
+            blur_buffers
+                .push(make_uniform(&format!("veeet blur {i}"), size_of::<BlurParams>() as u64));
         }
         let bloom_buffer = make_uniform("veeet bloom", size_of::<BloomParams>() as u64);
         let final_buffer = make_uniform("veeet final", size_of::<FinalParams>() as u64);
@@ -613,6 +629,8 @@ impl WaveRenderer {
             bloom_pipeline,
             add_pipeline,
             final_pipeline,
+            target_format,
+            thumbnail: Thumbnail::Idle,
             alchemy_pipeline,
             alchemy_layout,
             alchemy_buffer,
@@ -628,7 +646,6 @@ impl WaveRenderer {
             vertex_count: 0,
             glow: 2.0,
             exposure: 1.0,
-            black_bg: 1.0,
             grid_enabled: 1.0,
             grid_rows: 3.0,
             grid_overlap: 0.34,
@@ -642,49 +659,44 @@ impl WaveRenderer {
             ambience_bind,
             ambience_motion: AmbienceMotion::new(),
             ambience_params: AmbienceParams::zeroed(),
-            ambience_mode: AmbienceMode::Off,
-            ambience_last_time: 0.0,
+            ambience: false,
             alchemy_motion: AlchemyMotion::new(),
             fx: fx::FxState::new(),
             feedback_params: FeedbackParams::zeroed(),
             feedback_active: false,
             last_preset: None,
-            alchemy_last_time: 0.0,
             feedback_index: 0,
             feedback_clear: true,
             dirty: false,
         }
     }
 
-    /// `fade` (0..1) apaga la escena: el fundido del modo aleatorio.
-    #[allow(clippy::too_many_arguments)]
-    pub fn update_scene(
-        &mut self,
-        analysis: &AnalysisFrame,
-        cfg: &VisualCfg,
-        width: f32,
-        height: f32,
-        time: f32,
-        pixels_per_point: f32,
-        fade: f32,
-    ) {
+    pub fn update_scene(&mut self, analysis: &AnalysisFrame, cfg: &VisualCfg, input: &SceneInput) {
         self.scene.clear();
         self.vertex_count = 0;
 
+        let [width, height] = input.size_px;
         if width < 2.0 || height < 2.0 {
             return;
         }
 
-        let ppp = pixels_per_point.max(0.5);
+        let ppp = input.pixels_per_point.max(0.5);
+        let (time, fade) = (input.time, input.fade);
+        let dt = input.dt.clamp(0.001, 0.1);
+        if self.last_preset != Some(cfg.preset) {
+            self.feedback_clear = true;
+            self.last_preset = Some(cfg.preset);
+            self.fx.enter();
+        }
         match cfg.preset {
             VisualPreset::WavyForm3 => {
                 self.build_wave(analysis, cfg, width, height, time, ppp);
             }
             VisualPreset::Alchemy => {
-                self.build_alchemy(analysis, cfg, width, height, time);
+                self.build_alchemy(analysis, cfg, width, height, time, dt);
             }
             VisualPreset::Ambience => {
-                self.update_ambience(analysis, cfg, time);
+                self.update_ambience(analysis, cfg, dt);
             }
             VisualPreset::WaveRing
             | VisualPreset::Scope
@@ -694,89 +706,41 @@ impl WaveRenderer {
             | VisualPreset::Particles
             | VisualPreset::Corona
             | VisualPreset::Spikes
-            | VisualPreset::Sphere
+            | VisualPreset::SphereBubble
+            | VisualPreset::SpherePulse
             | VisualPreset::Gravity
-            | VisualPreset::Plenoptic
-            | VisualPreset::Attractor => {
-                let frame = fx::Frame {
-                    analysis,
-                    cfg,
-                    width,
-                    height,
-                    time,
-                    ppp,
-                };
+            | VisualPreset::PlenCircles
+            | VisualPreset::PlenLines
+            | VisualPreset::PlenBars
+            | VisualPreset::Lorenz
+            | VisualPreset::Rossler
+            | VisualPreset::Aizawa
+            | VisualPreset::Thomas => {
+                let frame = fx::Frame { analysis, cfg, width, height, time, dt, ppp };
                 self.feedback_params = self.fx.build(&mut self.scene, &frame);
             }
         }
-        self.ambience_mode = match cfg.preset {
-            VisualPreset::Ambience => AmbienceMode::Replace,
-            VisualPreset::WavyForm3
-            | VisualPreset::WaveRing
-            | VisualPreset::Alchemy
-            | VisualPreset::Scope
-            | VisualPreset::Niagara
-            | VisualPreset::Windmill
-            | VisualPreset::XMarks
-            | VisualPreset::Particles
-            | VisualPreset::Corona
-            | VisualPreset::Spikes
-            | VisualPreset::Sphere
-            | VisualPreset::Gravity
-            | VisualPreset::Plenoptic
-            | VisualPreset::Attractor => AmbienceMode::Off,
-        };
-        self.feedback_active = matches!(
-            cfg.preset,
-            VisualPreset::WaveRing
-                | VisualPreset::Alchemy
-                | VisualPreset::Scope
-                | VisualPreset::Niagara
-                | VisualPreset::Windmill
-                | VisualPreset::XMarks
-                | VisualPreset::Particles
-                | VisualPreset::Corona
-                | VisualPreset::Spikes
-                | VisualPreset::Sphere
-                | VisualPreset::Gravity
-                | VisualPreset::Plenoptic
-                | VisualPreset::Attractor
-        );
-        if self.last_preset != Some(cfg.preset) {
-            self.feedback_clear = true;
-            self.last_preset = Some(cfg.preset);
+        self.ambience = cfg.preset == VisualPreset::Ambience;
+        self.feedback_active = cfg.preset.info().feedback;
+        if self.feedback_active {
+            // Los parámetros del feedback están pensados por cuadro de 60 fps.
+            // A más fps se inyecta y se difumina más seguido: se reparte
+            // para que la estela no brille ni se borronee más a 144 Hz.
+            let frames = dt * 60.0;
+            self.feedback_params.inject *= frames.clamp(0.25, 3.0);
+            self.feedback_params.blur *= frames.clamp(0.25, 3.0).sqrt();
         }
 
         let usable = (self.scene.len().min(MAX_VERTICES) / 3) * 3;
         self.scene.truncate(usable);
         self.vertex_count = usable as u32;
 
-        self.glow = match cfg.preset {
-            VisualPreset::WavyForm3 => cfg.glow,
-            VisualPreset::Alchemy => cfg.alchemy_glow,
-            VisualPreset::Ambience => cfg.ambience_glow,
-            VisualPreset::WaveRing
-            | VisualPreset::Scope
-            | VisualPreset::XMarks
-            | VisualPreset::Particles
-            | VisualPreset::Corona
-            | VisualPreset::Spikes
-            | VisualPreset::Sphere
-            | VisualPreset::Gravity
-            | VisualPreset::Plenoptic
-            | VisualPreset::Attractor => cfg.fx_glow,
-            // Los originales de WMP no tienen bloom: apenas un toque.
-            VisualPreset::Niagara | VisualPreset::Windmill => cfg.fx_glow * 0.25,
-        }
-        .max(0.0);
+        self.glow = cfg.bloom();
         self.exposure = cfg.exposure.max(0.0) * fade.clamp(0.0, 1.0);
-        self.black_bg = 1.0;
         self.grid_enabled = if cfg.grid_tile { 1.0 } else { 0.0 };
         let authored_rows = cfg.grid_tile_rows.max(1) as f32;
         let logical_height = height / ppp;
-        self.grid_rows = (authored_rows * logical_height / 900.0)
-            .round()
-            .clamp(1.0, authored_rows);
+        self.grid_rows = (authored_rows * logical_height / 900.0).round().clamp(1.0, authored_rows);
         self.grid_overlap = cfg.grid_tile_overlap.clamp(0.0, 1.0);
         self.grid_opacity = cfg.grid_tile_opacity.clamp(0.0, 1.0);
         self.bloom_threshold = cfg.bloom_threshold.clamp(0.0, 1.0);
@@ -828,7 +792,10 @@ impl WaveRenderer {
         let variation = cfg.line_variation.max(0.0);
         let variation_speed = cfg.variation_speed;
         let variation_time = time * variation_speed;
-        let line_count = cfg.line_count.clamp(1, 500) as usize;
+        let line_count = cfg.line_count.clamp(1, 32) as usize;
+        // Cada tramo son 6 vértices: con muchas líneas se salta puntos para
+        // no pasar el tope (si no, las últimas líneas se cortaban).
+        let stride = (line_count * n * 6).div_ceil(MAX_VERTICES).max(1);
         let custom = palette::custom(cfg);
         let drift = time * 0.02 * cfg.color_cycle;
 
@@ -836,7 +803,7 @@ impl WaveRenderer {
             let phase = layer as f32 / line_count as f32 * std::f32::consts::TAU;
             let mut prev: Option<(f32, f32, [f32; 4])> = None;
 
-            for i in 0..n {
+            for i in (0..n).step_by(stride) {
                 let value = analysis.waveform[i];
                 let freq = analysis.spectrum[i].clamp(0.0, 1.0);
                 let u = i as f32 / n as f32;
@@ -883,7 +850,7 @@ impl WaveRenderer {
 
     /// Ambiente no dibuja geometría: avanza el flujo de las nubes y prepara
     /// el uniform del shader de pantalla completa.
-    fn update_ambience(&mut self, analysis: &AnalysisFrame, cfg: &VisualCfg, time: f32) {
+    fn update_ambience(&mut self, analysis: &AnalysisFrame, cfg: &VisualCfg, dt: f32) {
         let mut tri = std::mem::take(&mut self.scratch);
         resample_bands(&analysis.bands, 3, &mut tri);
         let bands = [
@@ -892,8 +859,6 @@ impl WaveRenderer {
             tri.get(2).copied().unwrap_or(0.0),
         ];
         self.scratch = tri;
-        let dt = (time - self.ambience_last_time).clamp(0.001, 0.1);
-        self.ambience_last_time = time;
         self.ambience_params = self.ambience_motion.update(dt, analysis, cfg, bands);
     }
 
@@ -907,6 +872,7 @@ impl WaveRenderer {
         width: f32,
         height: f32,
         time: f32,
+        dt: f32,
     ) {
         let mut tri = std::mem::take(&mut self.scratch);
         resample_bands(&analysis.bands, 3, &mut tri);
@@ -918,8 +884,6 @@ impl WaveRenderer {
         self.scratch = tri;
         let [bass, mid, treble] = bands;
 
-        let dt = (time - self.alchemy_last_time).clamp(0.001, 0.1);
-        self.alchemy_last_time = time;
         self.feedback_params = self.alchemy_motion.update(dt, time, analysis, cfg, bands);
         let hue = self.alchemy_motion.hue();
 
@@ -928,10 +892,7 @@ impl WaveRenderer {
         let t = time * speed;
         let size = cfg.alchemy_size;
         let custom = palette::custom(cfg);
-        let paint = |t: f32| match &custom {
-            Some(colors) => palette::cycle3(colors, t),
-            None => palette::sample(palette::ALCHEMY, t.rem_euclid(1.0)),
-        };
+        let paint = |t: f32| palette::paint(&custom, t);
         let (cx, cy) = (width * 0.5, height * 0.5);
         let min_dim = width.min(height);
         let level = analysis.level.clamp(0.0, 1.0);
@@ -960,14 +921,7 @@ impl WaveRenderer {
                 (cx + r * a.cos(), cy + r * a.sin() * squash)
             };
             for i in 0..SEGMENTS {
-                push_segment(
-                    &mut self.scene,
-                    point(i),
-                    point(i + 1),
-                    color,
-                    color,
-                    half_w,
-                );
+                push_segment(&mut self.scene, point(i), point(i + 1), color, color, half_w);
             }
         }
 
@@ -1011,6 +965,9 @@ impl WaveRenderer {
     }
 
     fn ensure_offscreen(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        // Un escritorio extendido puede pasar del tamaño máximo de textura.
+        let max = device.limits().max_texture_dimension_2d;
+        let (width, height) = (width.min(max), height.min(max));
         if let Some(off) = &self.offscreen
             && off.width == width
             && off.height == height
@@ -1128,11 +1085,7 @@ impl WaveRenderer {
 
         let mut blur_binds = Vec::with_capacity(BLOOM_MIPS * 2);
         for i in 0..BLOOM_MIPS {
-            let source = if i == 0 {
-                &bright_view
-            } else {
-                &v_views[i - 1]
-            };
+            let source = if i == 0 { &bright_view } else { &v_views[i - 1] };
             blur_binds.push(create_blur_bind(
                 device,
                 &self.blur_layout,
@@ -1200,6 +1153,7 @@ impl WaveRenderer {
         if width == 0 || height == 0 {
             return;
         }
+        self.advance_thumbnail(device);
         self.ensure_offscreen(device, width, height);
         let Some(off) = &self.offscreen else {
             return;
@@ -1211,17 +1165,11 @@ impl WaveRenderer {
             self.dirty = false;
         }
 
-        let globals = Globals {
-            resolution: [width as f32, height as f32],
-            _pad: [0.0; 2],
-        };
+        let globals = Globals { resolution: [width as f32, height as f32], _pad: [0.0; 2] };
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
 
-        let highpass = HighPassParams {
-            threshold: self.bloom_threshold,
-            smooth_width: 0.01,
-            _pad: [0.0; 2],
-        };
+        let highpass =
+            HighPassParams { threshold: self.bloom_threshold, smooth_width: 0.01, _pad: [0.0; 2] };
         queue.write_buffer(&self.highpass_buffer, 0, bytemuck::bytes_of(&highpass));
 
         for (i, (&radius, &(w, h))) in KERNEL_RADII.iter().zip(off.blur_sizes.iter()).enumerate() {
@@ -1240,31 +1188,19 @@ impl WaveRenderer {
                 mip: i as u32,
                 _pad: [0.0; 2],
             };
-            queue.write_buffer(
-                &self.blur_buffers[2 * i],
-                0,
-                bytemuck::bytes_of(&horizontal),
-            );
-            queue.write_buffer(
-                &self.blur_buffers[2 * i + 1],
-                0,
-                bytemuck::bytes_of(&vertical),
-            );
+            queue.write_buffer(&self.blur_buffers[2 * i], 0, bytemuck::bytes_of(&horizontal));
+            queue.write_buffer(&self.blur_buffers[2 * i + 1], 0, bytemuck::bytes_of(&vertical));
         }
 
         let coeffs = bloom_coefficients();
         queue.write_buffer(&self.coeffs_buffer, 0, bytemuck::cast_slice(&coeffs[..]));
 
-        let bloom = BloomParams {
-            strength: self.glow,
-            radius: self.bloom_radius,
-            _pad: [0.0; 2],
-        };
+        let bloom = BloomParams { strength: self.glow, radius: self.bloom_radius, _pad: [0.0; 2] };
         queue.write_buffer(&self.bloom_buffer, 0, bytemuck::bytes_of(&bloom));
 
         let final_params = FinalParams {
             exposure: self.exposure,
-            black_bg: self.black_bg,
+            _pad0: 0.0,
             grid_enabled: self.grid_enabled,
             grid_rows: self.grid_rows,
             grid_overlap: self.grid_overlap,
@@ -1283,12 +1219,7 @@ impl WaveRenderer {
         };
         queue.write_buffer(&self.final_buffer, 0, bytemuck::bytes_of(&final_params));
 
-        let clear = wgpu::Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.0,
-        };
+        let clear = wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
 
         {
             let target_view = if off.samples > 1 {
@@ -1296,11 +1227,7 @@ impl WaveRenderer {
             } else {
                 &off.scene_view
             };
-            let resolve_target = if off.samples > 1 {
-                Some(&off.scene_view)
-            } else {
-                None
-            };
+            let resolve_target = if off.samples > 1 { Some(&off.scene_view) } else { None };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("veeet core pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1322,14 +1249,12 @@ impl WaveRenderer {
             }
         }
 
-        if self.ambience_mode != AmbienceMode::Off {
+        if self.ambience {
             let params = AmbienceParams {
                 resolution: [width as f32, height as f32],
                 ..self.ambience_params
             };
             queue.write_buffer(&self.ambience_buffer, 0, bytemuck::bytes_of(&params));
-        }
-        if self.ambience_mode == AmbienceMode::Replace {
             fullscreen_pass(
                 encoder,
                 &self.ambience_pipeline,
@@ -1366,11 +1291,7 @@ impl WaveRenderer {
             encoder.copy_texture_to_texture(
                 off.feedback_textures[next].as_image_copy(),
                 off.scene_texture.as_image_copy(),
-                wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
+                wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             );
             self.feedback_index = next;
         }
@@ -1420,6 +1341,121 @@ impl WaveRenderer {
             wgpu::LoadOp::Load,
             "veeet bloom add",
         );
+
+        if matches!(self.thumbnail, Thumbnail::Requested) {
+            self.thumbnail = Thumbnail::Copying(self.capture_thumbnail(device, encoder));
+        }
+    }
+
+    /// Pide una miniatura de la escena tal como se ve (con el post-proceso,
+    /// sin la interfaz). Llega unos cuadros después por [`Self::take_thumbnail`].
+    pub fn request_thumbnail(&mut self) {
+        if matches!(self.thumbnail, Thumbnail::Idle | Thumbnail::Ready(_)) {
+            self.thumbnail = Thumbnail::Requested;
+        }
+    }
+
+    /// La última miniatura lista: RGBA8 de [`THUMBNAIL_SIZE`].
+    pub fn take_thumbnail(&mut self) -> Option<Vec<u8>> {
+        match std::mem::replace(&mut self.thumbnail, Thumbnail::Idle) {
+            Thumbnail::Ready(rgba) => Some(rgba),
+            other => {
+                self.thumbnail = other;
+                None
+            }
+        }
+    }
+
+    /// Dibuja el pase final en una textura chica y la copia a un buffer
+    /// legible (se mapea en un cuadro posterior, ya enviado el comando).
+    fn capture_thumbnail(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> wgpu::Buffer {
+        let [w, h] = THUMBNAIL_SIZE;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("veeet thumbnail"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        if let Some(off) = &self.offscreen {
+            fullscreen_pass(
+                encoder,
+                &self.final_pipeline,
+                &view,
+                &off.final_bind,
+                wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                "veeet thumbnail",
+            );
+        }
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("veeet thumbnail read"),
+            size: (w * h * 4) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    // 192 × 4 = 768, múltiplo de 256 como pide wgpu.
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        buffer
+    }
+
+    /// Avanza la lectura de la miniatura: mapear lo copiado el cuadro
+    /// anterior y, cuando está mapeado, leerlo a RGBA8.
+    fn advance_thumbnail(&mut self, device: &wgpu::Device) {
+        self.thumbnail = match std::mem::replace(&mut self.thumbnail, Thumbnail::Idle) {
+            Thumbnail::Copying(buffer) => {
+                let done = Arc::new(AtomicBool::new(false));
+                let flag = done.clone();
+                buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+                    flag.store(result.is_ok(), Ordering::Release);
+                });
+                Thumbnail::Mapping(buffer, done)
+            }
+            Thumbnail::Mapping(buffer, done) => {
+                let _ = device.poll(wgpu::PollType::Poll);
+                if done.load(Ordering::Acquire) {
+                    let Ok(view) = buffer.slice(..).get_mapped_range() else {
+                        return;
+                    };
+                    let mut rgba = view.to_vec();
+                    drop(view);
+                    buffer.unmap();
+                    if matches!(
+                        self.target_format,
+                        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+                    ) {
+                        for px in rgba.as_chunks_mut::<4>().0 {
+                            px.swap(0, 2);
+                        }
+                    }
+                    for px in rgba.as_chunks_mut::<4>().0 {
+                        px[3] = 255;
+                    }
+                    Thumbnail::Ready(rgba)
+                } else {
+                    Thumbnail::Mapping(buffer, done)
+                }
+            }
+            other => other,
+        };
     }
 
     pub fn paint(&self, render_pass: &mut wgpu::RenderPass<'static>) {
@@ -1546,11 +1582,7 @@ fn create_texture(
 ) -> (wgpu::Texture, wgpu::TextureView) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count,
         dimension: wgpu::TextureDimension::D2,
@@ -1562,6 +1594,25 @@ fn create_texture(
     (texture, view)
 }
 
+/// Bind group con los recursos en el orden de sus bindings (0, 1, …).
+fn bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    label: &str,
+    resources: &[wgpu::BindingResource<'_>],
+) -> wgpu::BindGroup {
+    let entries: Vec<wgpu::BindGroupEntry<'_>> = resources
+        .iter()
+        .enumerate()
+        .map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource: resource.clone() })
+        .collect();
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &entries,
+    })
+}
+
 fn create_highpass_bind(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -1569,24 +1620,16 @@ fn create_highpass_bind(
     sampler: &wgpu::Sampler,
     params: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("veeet highpass bind"),
+    bind(
+        device,
         layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(source),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: params.as_entire_binding(),
-            },
+        "veeet highpass bind",
+        &[
+            wgpu::BindingResource::TextureView(source),
+            wgpu::BindingResource::Sampler(sampler),
+            params.as_entire_binding(),
         ],
-    })
+    )
 }
 
 fn create_blur_bind(
@@ -1597,28 +1640,17 @@ fn create_blur_bind(
     params: &wgpu::Buffer,
     coeffs: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("veeet blur bind"),
+    bind(
+        device,
         layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(source),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: params.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: coeffs.as_entire_binding(),
-            },
+        "veeet blur bind",
+        &[
+            wgpu::BindingResource::TextureView(source),
+            wgpu::BindingResource::Sampler(sampler),
+            params.as_entire_binding(),
+            coeffs.as_entire_binding(),
         ],
-    })
+    )
 }
 
 fn create_bloom_bind(
@@ -1628,41 +1660,20 @@ fn create_bloom_bind(
     sampler: &wgpu::Sampler,
     params: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
-    debug_assert_eq!(views.len(), BLOOM_MIPS);
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("veeet bloom bind"),
+    bind(
+        device,
         layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&views[0]),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&views[1]),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::TextureView(&views[2]),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::TextureView(&views[3]),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: wgpu::BindingResource::TextureView(&views[4]),
-            },
-            wgpu::BindGroupEntry {
-                binding: 5,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 6,
-                resource: params.as_entire_binding(),
-            },
+        "veeet bloom bind",
+        &[
+            wgpu::BindingResource::TextureView(&views[0]),
+            wgpu::BindingResource::TextureView(&views[1]),
+            wgpu::BindingResource::TextureView(&views[2]),
+            wgpu::BindingResource::TextureView(&views[3]),
+            wgpu::BindingResource::TextureView(&views[4]),
+            wgpu::BindingResource::Sampler(sampler),
+            params.as_entire_binding(),
         ],
-    })
+    )
 }
 
 fn create_copy_bind(
@@ -1671,20 +1682,12 @@ fn create_copy_bind(
     source: &wgpu::TextureView,
     sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("veeet copy bind"),
+    bind(
+        device,
         layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(source),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
-    })
+        "veeet copy bind",
+        &[wgpu::BindingResource::TextureView(source), wgpu::BindingResource::Sampler(sampler)],
+    )
 }
 
 fn create_final_bind(
@@ -1694,24 +1697,16 @@ fn create_final_bind(
     sampler: &wgpu::Sampler,
     params: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("veeet final bind"),
+    bind(
+        device,
         layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(source),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: params.as_entire_binding(),
-            },
+        "veeet final bind",
+        &[
+            wgpu::BindingResource::TextureView(source),
+            wgpu::BindingResource::Sampler(sampler),
+            params.as_entire_binding(),
         ],
-    })
+    )
 }
 
 fn create_feedback_bind(
@@ -1722,28 +1717,17 @@ fn create_feedback_bind(
     sampler: &wgpu::Sampler,
     params: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("veeet alchemy bind"),
+    bind(
+        device,
         layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(prev),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(scene),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: params.as_entire_binding(),
-            },
+        "veeet alchemy bind",
+        &[
+            wgpu::BindingResource::TextureView(prev),
+            wgpu::BindingResource::TextureView(scene),
+            wgpu::BindingResource::Sampler(sampler),
+            params.as_entire_binding(),
         ],
-    })
+    )
 }
 
 /// Pase vacío que solo limpia `target` a negro.
@@ -1777,10 +1761,7 @@ fn fullscreen_pass(
             view: target,
             depth_slice: None,
             resolve_target: None,
-            ops: wgpu::Operations {
-                load,
-                store: wgpu::StoreOp::Store,
-            },
+            ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
         })],
         ..Default::default()
     });
@@ -1829,30 +1810,12 @@ fn push_segment(
     let c = [x1 + nx, y1 + ny];
     let d = [x1 - nx, y1 - ny];
 
-    out.push(Vertex {
-        position: a,
-        color: c0,
-    });
-    out.push(Vertex {
-        position: b,
-        color: c0,
-    });
-    out.push(Vertex {
-        position: c,
-        color: c1,
-    });
-    out.push(Vertex {
-        position: b,
-        color: c0,
-    });
-    out.push(Vertex {
-        position: d,
-        color: c1,
-    });
-    out.push(Vertex {
-        position: c,
-        color: c1,
-    });
+    out.push(Vertex { position: a, color: c0 });
+    out.push(Vertex { position: b, color: c0 });
+    out.push(Vertex { position: c, color: c1 });
+    out.push(Vertex { position: b, color: c0 });
+    out.push(Vertex { position: d, color: c1 });
+    out.push(Vertex { position: c, color: c1 });
 }
 
 /// Reparte `bands` en `n` valores cubriendo todo el espectro: si hay menos
@@ -1868,10 +1831,7 @@ fn resample_bands(bands: &[f32], n: usize, out: &mut Vec<f32>) {
         out.extend((0..n).map(|i| {
             let lo = i * len / n;
             let hi = ((i + 1) * len / n).max(lo + 1);
-            bands[lo..hi]
-                .iter()
-                .fold(0.0_f32, |m, &v| m.max(v))
-                .clamp(0.0, 1.0)
+            bands[lo..hi].iter().fold(0.0_f32, |m, &v| m.max(v)).clamp(0.0, 1.0)
         }));
     } else {
         out.extend((0..n).map(|i| {
@@ -1893,18 +1853,9 @@ fn push_tri(
     cb: [f32; 4],
     cc: [f32; 4],
 ) {
-    out.push(Vertex {
-        position: [a.0, a.1],
-        color: ca,
-    });
-    out.push(Vertex {
-        position: [b.0, b.1],
-        color: cb,
-    });
-    out.push(Vertex {
-        position: [c.0, c.1],
-        color: cc,
-    });
+    out.push(Vertex { position: [a.0, a.1], color: ca });
+    out.push(Vertex { position: [b.0, b.1], color: cb });
+    out.push(Vertex { position: [c.0, c.1], color: cc });
 }
 
 /// Disco relleno como abanico de triángulos.
@@ -1941,18 +1892,10 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
         return [l, l, l];
     }
 
-    let q = if l <= 0.5 {
-        l * (1.0 + s)
-    } else {
-        l + s - l * s
-    };
+    let q = if l <= 0.5 { l * (1.0 + s) } else { l + s - l * s };
     let p = 2.0 * l - q;
 
-    [
-        hue_to_rgb(p, q, h + 1.0 / 3.0),
-        hue_to_rgb(p, q, h),
-        hue_to_rgb(p, q, h - 1.0 / 3.0),
-    ]
+    [hue_to_rgb(p, q, h + 1.0 / 3.0), hue_to_rgb(p, q, h), hue_to_rgb(p, q, h - 1.0 / 3.0)]
 }
 
 fn hue_to_rgb(p: f32, q: f32, mut t: f32) -> f32 {
@@ -1976,4 +1919,107 @@ fn hue_to_rgb(p: f32, q: f32, mut t: f32) -> f32 {
 /// Escala un RGB sin canal alfa.
 fn scale_rgb3(c: [f32; 3], k: f32) -> [f32; 3] {
     [c[0] * k, c[1] * k, c[2] * k]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Las 15 escenas se construyen y se pintan sin ventana: atrapa WGSL
+    /// inválido, errores de validación de wgpu y pánicos de la geometría
+    /// (también con un análisis vacío). Sin adaptador gráfico se omite.
+    #[test]
+    fn every_scene_renders_headless() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        else {
+            eprintln!("sin adaptador gráfico: se omite el test del render");
+            return;
+        };
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("dispositivo");
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut renderer = WaveRenderer::new(&device, &adapter, format);
+        let (w, h) = (320u32, 180u32);
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let loud = AnalysisFrame {
+            waveform: (0..1024).map(|i| (i as f32 * 0.1).sin() * 0.5).collect(),
+            spectrum: vec![0.5; 1024],
+            bands: (0..64).map(|i| i as f32 / 64.0).collect(),
+            level: 0.6,
+            beat: true,
+            beat_env: 1.0,
+            beat_strength: 1.0,
+            silent: false,
+            ..AnalysisFrame::default()
+        };
+        let empty = AnalysisFrame {
+            waveform: Vec::new(),
+            spectrum: Vec::new(),
+            bands: Vec::new(),
+            ..AnalysisFrame::default()
+        };
+        for engine in VisualPreset::all() {
+            let cfg = VisualCfg::defaults_for(engine);
+            for (frame, analysis) in [&loud, &empty, &loud].into_iter().enumerate() {
+                let input = SceneInput {
+                    size_px: [w as f32, h as f32],
+                    pixels_per_point: 1.0,
+                    time: frame as f32 / 60.0,
+                    dt: 1.0 / 60.0,
+                    fade: 1.0,
+                };
+                renderer.update_scene(analysis, &cfg, &input);
+                let mut encoder = device.create_command_encoder(&Default::default());
+                let screen =
+                    egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: 1.0 };
+                renderer.prepare(&device, &queue, &screen, &mut encoder);
+                {
+                    let mut pass = encoder
+                        .begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: None,
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: &view,
+                                resolve_target: None,
+                                depth_slice: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            ..Default::default()
+                        })
+                        .forget_lifetime();
+                    renderer.paint(&mut pass);
+                }
+                queue.submit([encoder.finish()]);
+            }
+        }
+        // Miniatura: se pide, se dibuja y llega unos cuadros después.
+        renderer.request_thumbnail();
+        let mut thumbnail = None;
+        for _ in 0..10 {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let screen =
+                egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: 1.0 };
+            renderer.prepare(&device, &queue, &screen, &mut encoder);
+            queue.submit([encoder.finish()]);
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU");
+            thumbnail = thumbnail.or_else(|| renderer.take_thumbnail());
+        }
+        let [tw, th] = THUMBNAIL_SIZE;
+        assert_eq!(thumbnail.expect("miniatura").len(), (tw * th * 4) as usize);
+    }
 }
