@@ -215,7 +215,7 @@ Hay tres clases de presets, cada una en su carpeta de `%APPDATA%\veeet\presets`:
 
 | Carpeta    | Qué guarda                                                                 |
 |------------|----------------------------------------------------------------------------|
-| `builtin\` | Los 8 de fábrica, solo si los cambiaste. **Restablecer** vuelve a fábrica.  |
+| `builtin\` | Los 21 de fábrica, solo si los cambiaste. **Restablecer** vuelve a fábrica. |
 | `user\`    | Los tuyos: se crean desde **Mis presets** eligiendo un motor, o duplicando. |
 | `market\`  | Los importados (el marketplace local). Son de solo lectura: duplícalos para editarlos. |
 
@@ -301,7 +301,7 @@ Ajustes propios de cada motor (además de los comunes de arriba):
 | Trazo     | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `line_width`, `scope_height`, `scope_expand`, `scope_blur` |
 | Niagara   | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `niagara_speed`, `niagara_emit`, `niagara_squeeze`, `niagara_steps`, `niagara_line`, `niagara_continuous` |
 | Molino    | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `windmill_speed` (negativo gira al revés), `windmill_width` (0 pega las aspas), `windmill_join` (1 = las dos ondas van juntas, sin franja negra), `windmill_edge_lines`, `windmill_edge_gap`, `windmill_blur`, `windmill_amplitude` |
-| X Marca   | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `line_width`, `xmarks_spin` (escala el giro del original; negativo al revés), `xmarks_amplitude` (¼ del alto por defecto), `xmarks_zoom` (empuje del líquido por cuadro), `xmarks_sparkles` (densidad de cruces en cada golpe) |
+| X Marca   | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `line_width`, `xmarks_spin` (escala el giro del original; negativo al revés), `xmarks_amplitude` (fracción del alto; el original usa ¼), `xmarks_zoom` (empuje del líquido por cuadro), `xmarks_sparkles` (densidad de cruces en cada golpe) |
 | Partículas | `fx_glow`, `fx_trail`, `particles_grid` (24–128 puntos en el lado corto; el tope total es de ~16 mil), `particles_tension` (regreso al reposo), `particles_shock` (onda de choque en cada golpe; 0 la apaga), `particles_size` (tamaño del punto), `particles_links` (líneas entre vecinos; solo con mallas chicas) |
 | Corona    | `sensitivity`, `fx_glow`, `fx_trail`, `corona_rays` (8–128), `corona_speed` (giro; negativo al revés), `corona_amplitude` (estiramiento), `corona_flare` (fogonazo en el golpe) |
 | Espigas   | `sensitivity`, `fx_glow`, `fx_trail`, `line_width`, `spike_rays` (8–128), `spike_speed` (giro; los graves lo aceleran), `spike_amplitude` |
@@ -474,7 +474,7 @@ que las escenas usan para escalar sus efectos.
 
 Anillos de onda concéntricos, uno por rango de frecuencia, con estela líquida.
 
-- `ring_bands` anillos (5 por defecto, de 3 a 8): graves al centro, agudos afuera.
+- `ring_bands` anillos (16 por defecto, de 1 a 16): graves al centro, agudos afuera.
   Cada anillo toma la energía de su rango; los graves además hacen respirar su radio.
 - La deformación sale de la forma de onda (ida y vuelta, sin costura). Cada anillo
   empieza en otra zona de la onda y gira en sentido alterno.
@@ -617,7 +617,7 @@ reaccionan juntos.
   a los lados, nunca por detrás) con la fuerza del beat (`beat_strength`). El
   pico queda anclado a la superficie y gira con ella. Los picos viven ~1 s
   (ataque de 0.12 s, decaimiento exponencial) y se apilan hasta `pull_peaks`
-  (1–6, por defecto 3); al llenarse, el más viejo se apaga.
+  (1–6, por defecto 6); al llenarse, el más viejo se apaga.
 - Cada pico actúa en tres frentes:
   - **Punta radial**: cerca de él la superficie se estira hacia afuera como
     espina. El exponente del lóbulo crece en curva exponencial con
@@ -627,7 +627,7 @@ reaccionan juntos.
   - **Jalón tangencial**: los puntos cercanos se deslizan hacia el pico con su
     propio resorte — la red se arruga hacia él y al bajar el pico rebota. La
     falda del jalón sigue a la punta en lugar de ensancharla. La fuerza es
-    `pull_slide` (0–1.5, por defecto 0.6).
+    `pull_slide` (0–1.5, por defecto 1.5).
   - **Inclinación global**: el pico vivo más fuerte desplaza el centro de la
     esfera hacia su lado; el resto se ve halado.
 - **Textura (`pull_texture`)**: `red` es la retícula de enlaces con puntos
@@ -774,7 +774,13 @@ cargo run --example play_tone
 
 # Diagnóstico de captura loopback del dispositivo (12 segundos)
 cargo run --example audio_probe
+
+# Pasa a src/factory las escenas de fábrica que ajustaste y guardaste en Veeet
+cargo run --example factory
 ```
+
+Los valores de fábrica de cada motor viven en `src/factory/<motor>.toml` y van
+dentro del ejecutable. Rust'n'Roll usa los mismos.
 
 Variables de entorno útiles:
 
@@ -793,6 +799,8 @@ El prefijo anterior `AURORA_` sigue funcionando.
 src/
   app.rs              ventana, modos, hotkeys y efectos del menú
   config.rs           TOML, valores por defecto y límites de cada ajuste
+  visual.rs           ajustes de una escena y sus motores
+  factory/            valores de fábrica de cada motor (TOML)
   preset.rs           presets por archivo: fábrica, propios e importados
   shuffle.rs          modo aleatorio: intervalo, espera al golpe y fundido
   audio/
@@ -828,6 +836,7 @@ assets/
 examples/
   play_tone.rs        reproductor de prueba por WASAPI
   audio_probe.rs      sonda de captura loopback
+  factory.rs          tus escenas guardadas como valores de fábrica
 docs/
   menu-design.md      dirección de diseño del dock
   dock.png            dock con el cajón abierto

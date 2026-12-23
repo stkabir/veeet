@@ -985,7 +985,7 @@ preset = \"hurricane\"
         p.exposure = 2.0;
         p.alchemy_speed = 3.0;
         p.reset_keys(&["exposure"]);
-        assert_eq!(p.exposure, 1.0);
+        assert_eq!(p.exposure, VisualCfg::defaults_for(VisualPreset::Alchemy).exposure);
         assert_eq!(p.alchemy_speed, 3.0);
     }
 
@@ -1040,7 +1040,7 @@ preset = \"hurricane\"
         edited.exposure = 2.5;
         store.sync_params(&edited);
         let ring = store.select("builtin-wave_ring").unwrap();
-        assert_eq!(ring.exposure, VisualCfg::default().exposure);
+        assert_eq!(ring, VisualCfg::defaults_for(VisualPreset::WaveRing));
         let wave = store.select("builtin-wavy_form3").unwrap();
         assert_eq!(wave.exposure, 2.5);
         let _ = std::fs::remove_dir_all(root);
@@ -1229,7 +1229,7 @@ preset = \"{preset}\"
         // El borrador sobrevive a reabrir la galería.
         let mut store = PresetStore::open(root.clone(), &id);
         assert_eq!(store.active_params().exposure, 2.0);
-        assert_eq!(store.saved_params().exposure, 1.0);
+        assert_eq!(*store.saved_params(), VisualCfg::defaults_for(VisualPreset::Alchemy));
 
         assert!(store.save_active());
         assert_eq!(store.scene_state(), SceneState::Saved);
@@ -1259,7 +1259,8 @@ preset = \"{preset}\"
         edited.exposure = 2.0;
         store.sync_params(&edited);
         let new_id = store.save_as_new();
-        assert_eq!(store.active_params().exposure, 1.0, "el origen vuelve a lo guardado");
+        let factory = VisualCfg::defaults_for(VisualPreset::Alchemy);
+        assert_eq!(*store.active_params(), factory, "el origen vuelve a lo guardado");
         let index = store.find(&new_id).unwrap();
         assert_eq!(store.entries()[index].preset.params.exposure, 2.0);
         assert_eq!(store.entries()[index].origin, Origin::User);

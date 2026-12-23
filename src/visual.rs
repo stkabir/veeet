@@ -2,6 +2,8 @@
 //! ([`VisualPreset`]). Es lo que comparten el editor (Veeet) y quien solo
 //! pinta escenas (Rust'n'Roll).
 
+use std::sync::LazyLock;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,8 +155,9 @@ pub struct EngineInfo {
     pub aliases: &'static [&'static str],
     /// Acento de la interfaz.
     pub accent: [u8; 3],
-    /// Colores personalizados de fábrica, parecidos a los originales.
-    pub colors: [[u8; 3]; 3],
+    /// Valores de fábrica: TOML con los ajustes que usa el motor. Se editan
+    /// con `cargo run --example factory`, no a mano.
+    pub factory: &'static str,
     /// Ajustes propios (además de [`COMMON_KEYS`]).
     pub keys: &'static [&'static str],
     /// Dibuja sobre la estela de feedback de GPU.
@@ -168,7 +171,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Onda",
         aliases: &["wave", "onda", "wavy"],
         accent: [96, 226, 255],
-        colors: [[5, 158, 245], [107, 255, 77], [255, 66, 117]],
+        factory: include_str!("factory/wavy_form3.toml"),
         keys: &[
             "sensitivity",
             "freq_influence",
@@ -187,7 +190,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Anillo",
         aliases: &["ring", "anillo"],
         accent: [255, 178, 92],
-        colors: [[230, 40, 180], [120, 60, 255], [40, 220, 255]],
+        factory: include_str!("factory/wave_ring.toml"),
         keys: &[
             "sensitivity",
             "freq_influence",
@@ -209,7 +212,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Alquimia",
         aliases: &["alquimia"],
         accent: [110, 235, 170],
-        colors: [[255, 64, 166], [255, 158, 46], [38, 217, 255]],
+        factory: include_str!("factory/alchemy.toml"),
         keys: &[
             "alchemy_trail",
             "alchemy_speed",
@@ -229,7 +232,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Ambiente",
         aliases: &["ambiente", "hurricane", "huracan"],
         accent: [178, 140, 255],
-        colors: [[40, 20, 120], [200, 60, 200], [255, 200, 120]],
+        factory: include_str!("factory/ambience.toml"),
         keys: &[
             "ambience_speed",
             "ambience_scale",
@@ -246,7 +249,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Trazo",
         aliases: &["trazo"],
         accent: [150, 255, 100],
-        colors: [[255, 64, 166], [255, 158, 46], [38, 217, 255]],
+        factory: include_str!("factory/scope.toml"),
         keys: &[
             "sensitivity",
             "freq_influence",
@@ -265,7 +268,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Niagara",
         aliases: &["lightning", "rayos"],
         accent: [90, 225, 225],
-        colors: [[3, 33, 33], [230, 90, 90], [255, 245, 245]],
+        factory: include_str!("factory/niagara.toml"),
         keys: &[
             "sensitivity",
             "freq_influence",
@@ -285,7 +288,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Molino",
         aliases: &["molino"],
         accent: [255, 140, 110],
-        colors: [[71, 71, 25], [156, 161, 97], [243, 246, 222]],
+        factory: include_str!("factory/windmill.toml"),
         keys: &[
             "sensitivity",
             "freq_influence",
@@ -306,7 +309,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "X Marca",
         aliases: &["x", "xmarca", "x_marks"],
         accent: [255, 214, 80],
-        colors: [[255, 60, 120], [255, 210, 60], [60, 200, 255]],
+        factory: include_str!("factory/xmarks.toml"),
         keys: &[
             "sensitivity",
             "freq_influence",
@@ -325,7 +328,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Partículas",
         aliases: &["particulas", "partículas"],
         accent: [255, 120, 200],
-        colors: [[60, 120, 255], [180, 80, 255], [255, 140, 200]],
+        factory: include_str!("factory/particles.toml"),
         keys: &[
             "fx_glow",
             "fx_trail",
@@ -342,7 +345,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Corona",
         aliases: &["sol", "sun"],
         accent: [255, 170, 60],
-        colors: [[255, 120, 30], [255, 200, 60], [255, 245, 200]],
+        factory: include_str!("factory/corona.toml"),
         keys: &[
             "sensitivity",
             "fx_glow",
@@ -359,7 +362,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Espigas",
         aliases: &["espinas", "espigas"],
         accent: [164, 235, 12],
-        colors: [[20, 60, 5], [164, 235, 12], [240, 255, 200]],
+        factory: include_str!("factory/spikes.toml"),
         keys: &[
             "sensitivity",
             "fx_glow",
@@ -376,7 +379,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Esfera burbuja",
         aliases: &["esfera", "burbuja"],
         accent: [110, 160, 255],
-        colors: [[5, 25, 60], [40, 120, 255], [180, 240, 255]],
+        factory: include_str!("factory/sphere_bubble.toml"),
         keys: &[
             "sensitivity",
             "fx_glow",
@@ -395,7 +398,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Esfera pulso",
         aliases: &["pulso"],
         accent: [110, 160, 255],
-        colors: [[5, 25, 60], [40, 120, 255], [180, 240, 255]],
+        factory: include_str!("factory/sphere_pulse.toml"),
         keys: &[
             "sensitivity",
             "fx_glow",
@@ -415,7 +418,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Gravedad",
         aliases: &["gravedad"],
         accent: [200, 120, 255],
-        colors: [[8, 4, 28], [120, 80, 255], [255, 120, 220]],
+        factory: include_str!("factory/gravity.toml"),
         keys: &[
             "sensitivity",
             "fx_glow",
@@ -437,7 +440,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Plenóptico círculos",
         aliases: &["plenoptico", "plenóptico"],
         accent: [120, 190, 255],
-        colors: [[10, 20, 60], [30, 120, 255], [255, 220, 90]],
+        factory: include_str!("factory/plen_circles.toml"),
         keys: &["sensitivity", "freq_influence", "fx_glow", "fx_trail", "line_width"],
         feedback: true,
     },
@@ -446,7 +449,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Plenóptico líneas",
         aliases: &["lineas"],
         accent: [255, 170, 90],
-        colors: [[10, 20, 60], [30, 120, 255], [255, 220, 90]],
+        factory: include_str!("factory/plen_lines.toml"),
         keys: &["sensitivity", "freq_influence", "fx_glow", "fx_trail", "line_width"],
         feedback: true,
     },
@@ -455,7 +458,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Plenóptico barras",
         aliases: &["barras"],
         accent: [255, 215, 90],
-        colors: [[10, 20, 60], [30, 120, 255], [255, 220, 90]],
+        factory: include_str!("factory/plen_bars.toml"),
         keys: &["sensitivity", "freq_influence", "fx_glow", "fx_trail"],
         feedback: true,
     },
@@ -464,7 +467,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Lorenz",
         aliases: &["atractor", "attractor", "mariposa"],
         accent: [80, 230, 200],
-        colors: [[0, 30, 30], [20, 200, 140], [255, 240, 180]],
+        factory: include_str!("factory/lorenz.toml"),
         keys: &[
             "fx_glow",
             "fx_trail",
@@ -481,7 +484,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Rössler",
         aliases: &["rossler"],
         accent: [255, 150, 90],
-        colors: [[30, 8, 0], [230, 90, 40], [255, 230, 170]],
+        factory: include_str!("factory/rossler.toml"),
         keys: &[
             "fx_glow",
             "fx_trail",
@@ -498,7 +501,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Aizawa",
         aliases: &["toro"],
         accent: [190, 140, 255],
-        colors: [[10, 0, 30], [120, 60, 230], [255, 200, 250]],
+        factory: include_str!("factory/aizawa.toml"),
         keys: &[
             "fx_glow",
             "fx_trail",
@@ -515,7 +518,7 @@ pub const ENGINES: [EngineInfo; 21] = [
         name: "Thomas",
         aliases: &["thomas"],
         accent: [120, 220, 120],
-        colors: [[0, 25, 5], [40, 170, 80], [230, 255, 190]],
+        factory: include_str!("factory/thomas.toml"),
         keys: &[
             "fx_glow",
             "fx_trail",
@@ -1156,18 +1159,15 @@ pub const AUDIO_KEYS: &[&str] =
     &["smoothing", "spectrum_smoothing", "beat_sensitivity", "freq_influence"];
 
 impl VisualCfg {
-    /// Valores de fábrica de un motor: solo la onda usa Grid Tile, y cada
-    /// motor arranca con colores personalizados parecidos a los suyos.
+    /// Valores de fábrica de un motor ([`EngineInfo::factory`]). Lo que el
+    /// motor no usa queda como en [`VisualCfg::default`].
     pub fn defaults_for(engine: VisualPreset) -> Self {
-        let [color_a, color_b, color_c] = engine.info().colors;
-        Self {
-            preset: engine,
-            grid_tile: engine == VisualPreset::WavyForm3,
-            color_a,
-            color_b,
-            color_c,
-            ..Self::default()
-        }
+        // El menú los pide en cada cuadro: se leen una sola vez.
+        static FACTORY: LazyLock<Vec<VisualCfg>> = LazyLock::new(|| {
+            let read = |engine: &EngineInfo| toml::from_str(engine.factory);
+            ENGINES.iter().map(|e| read(e).expect("lo verifica un test")).collect()
+        });
+        FACTORY[engine as usize].clone()
     }
 
     /// Brillo (bloom) que muestra la pestaña Luz: cada familia de motores
@@ -1289,6 +1289,25 @@ mod tests {
             let value = toml::Value::try_from(engine).unwrap();
             assert_eq!(value.as_str(), Some(engine.key()), "{engine:?}");
             assert_eq!(VisualPreset::from_alias(engine.key()), Some(engine));
+        }
+    }
+
+    #[test]
+    fn factory_values_are_valid() {
+        for engine in VisualPreset::all() {
+            let key = engine.key();
+            let table: toml::Table = toml::from_str(engine.info().factory).unwrap();
+            for field in table.keys() {
+                assert!(engine.uses(field), "{key} no usa `{field}`");
+            }
+            for field in COMMON_KEYS.iter().chain(engine.keys()) {
+                assert!(table.contains_key(*field), "a {key} le falta `{field}`");
+            }
+            let factory = VisualCfg::defaults_for(engine);
+            assert_eq!(factory.preset, engine);
+            let mut clamped = factory.clone();
+            clamped.clamp();
+            assert_eq!(clamped, factory, "{key} tiene valores fuera de rango");
         }
     }
 }
