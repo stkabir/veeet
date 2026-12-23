@@ -4,19 +4,21 @@
 //! la escena y su estado, los ajustes rápidos y las secciones en chips.
 
 use eframe::egui::{
-    self, Align, Color32, Id, Label, Layout, Rect, Response, RichText, Sense, Stroke, StrokeKind,
-    Ui, UiBuilder, pos2, vec2,
+    self, Align, Color32, Id, Label, Layout, Popup, Rect, Response, RichText, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
 
+use super::menu::{self, Lead};
 use super::scene::{self, Item, Kind, Row};
 use super::theme::{
     BRAND_BLUE, BRAND_CYAN, BRAND_VIOLET, EDGE_HOVER, EDGE_REST, INK, INK_FAINT, INK_MUTED,
-    INK_SOFT, OBSIDIAN, SLATE, apply_style, body, display, hairline, mono, with_alpha,
+    INK_SOFT, OBSIDIAN, apply_style, body, display, hairline, mono, with_alpha,
 };
 use super::widgets::{
     Glyph, accent_button, choice_row, draw_preset_icon, field_label, fmt_secs, fmt_times,
     ghost_button, group_label, icon_button, nav_chip, paint_glyph, preset_tile, seg_button,
-    shuffle_tile, slider, slider_fmt, slider_row, slider_u32, slider_u32_row, toggle, toggle_row,
+    segments, shuffle_tile, slider, slider_fmt, slider_row, slider_u32, slider_u32_row, toggle,
+    toggle_row,
 };
 use super::{MenuAction, MenuTab, ResetTo, TabGroup};
 use crate::audio::AudioApp;
@@ -106,6 +108,8 @@ pub fn draw_dock(
     let editable = presets.active().params_editable();
     let rail = rail_rect(content);
 
+    // El panel tapa la escena: su clic derecho no es de ella.
+    ui.interact(rail, Id::unique("veeet-dock-rail"), Sense::click());
     let painter = ui.painter();
     // Fondo translúcido: el visualizador se ve detrás; el borde lo separa.
     painter.rect_filled(rail, 18.0, with_alpha(OBSIDIAN, PANEL_ALPHA));
@@ -127,26 +131,6 @@ pub fn draw_dock(
                     .clicked()
                 {
                     actions.push(MenuAction::Close);
-                }
-                let (sep, _) = ui.allocate_exact_size(vec2(13.0, 32.0), Sense::hover());
-                ui.painter().vline(
-                    sep.center().x,
-                    sep.y_range().shrink(8.0),
-                    Stroke::new(1.0, hairline(EDGE_HOVER)),
-                );
-                // Ajustes de la app (aleatorio, presets, ventana, audio):
-                // aparte de los de la escena.
-                let app_mode = current_tab.group() == TabGroup::General;
-                let hint = if app_mode { "Volver a la escena" } else { "Ajustes de la app" };
-                if icon_button(ui, Glyph::Sliders, BRAND_BLUE, app_mode)
-                    .on_hover_text(hint)
-                    .clicked()
-                {
-                    switch_group(
-                        ui,
-                        current_tab,
-                        if app_mode { TabGroup::Scene } else { TabGroup::General },
-                    );
                 }
                 ui.add_space(6.0);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -231,152 +215,106 @@ fn preset_menu(
     accent: Color32,
     actions: &mut Vec<MenuAction>,
 ) {
-    let menu_id = Id::unique("veeet-preset-menu");
-    let ctx = ui.ctx().clone();
-    let mut open = ctx.data(|d| d.get_temp::<bool>(menu_id)).unwrap_or(false);
-    let button =
-        scene_button(ui, engine, &presets.active().preset.name, *shuffle, open, BRAND_BLUE)
-            .on_hover_text(if *shuffle {
-                "Aleatorio · cambiar de escena"
-            } else {
-                "Cambiar de escena"
-            });
-    let toggled = button.clicked();
-    if toggled {
-        open = !open;
-    }
-
-    if open {
-        const COLS: usize = 4;
-        const TILE: f32 = 40.0;
-        const GAP: f32 = 6.0;
-        const PAD: f32 = 10.0;
-        let grid_width = COLS as f32 * TILE + (COLS - 1) as f32 * GAP;
-        let width = grid_width.max(220.0);
-        let active_id = presets.active_id().to_string();
-        let area = egui::Area::new(menu_id.with("area"))
-            .order(egui::Order::Foreground)
-            .pivot(egui::Align2::LEFT_TOP)
-            .fixed_pos(button.rect.left_bottom() + vec2(-PAD, 8.0))
-            .show(&ctx, |ui| {
-                egui::Frame::new()
-                    .fill(with_alpha(SLATE, 248))
-                    .stroke(Stroke::new(1.0, hairline(16)))
-                    .corner_radius(14.0)
-                    .inner_margin(PAD)
-                    .show(ui, |ui| {
-                        ui.set_width(width);
-                        ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-                        // «Aleatorio» es una escena más: la última casilla.
-                        // Elegir cualquier otra escena lo apaga.
-                        let on = *shuffle;
-                        let tiles: Vec<Option<VisualPreset>> =
-                            VisualPreset::all().into_iter().map(Some).chain([None]).collect();
-                        for row in tiles.chunks(COLS) {
-                            ui.horizontal(|ui| {
-                                for &item in row {
-                                    match item {
-                                        Some(preset) => {
-                                            let id = builtin_id(preset);
-                                            let selected = !on && active_id == id;
-                                            let edited = presets
-                                                .find(&id)
-                                                .is_some_and(|i| presets.entries()[i].has_draft());
-                                            let tile =
-                                                preset_tile(ui, preset, selected, BRAND_CYAN);
-                                            if edited {
-                                                ui.painter().circle_filled(
-                                                    tile.rect.right_top() + vec2(-6.0, 6.0),
-                                                    3.0,
-                                                    BRAND_VIOLET,
-                                                );
-                                            }
-                                            let hover = if edited {
-                                                format!(
-                                                    "{} · con cambios sin guardar",
-                                                    preset.name()
-                                                )
-                                            } else {
-                                                preset.name().to_string()
-                                            };
-                                            if tile.on_hover_text(hover).clicked() {
-                                                if active_id != id {
-                                                    actions.push(MenuAction::SelectPreset(id));
-                                                }
-                                                *shuffle = false;
-                                                open = false;
-                                            }
-                                        }
-                                        None => {
-                                            if shuffle_tile(ui, on, BRAND_VIOLET)
-                                                .on_hover_text(
-                                                    "Aleatorio: va cambiando de escena solo \
-                                                     (elige cuáles en General · Aleatorio)",
-                                                )
-                                                .clicked()
-                                            {
-                                                if on {
-                                                    actions.push(MenuAction::ShuffleNext);
-                                                } else {
-                                                    *shuffle = true;
-                                                    // Arranca ya con otra escena.
-                                                    actions.push(MenuAction::ShuffleNext);
-                                                }
-                                                open = false;
-                                            }
-                                        }
-                                    }
-                                }
-                            });
-                        }
-                        if on {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("Aleatorio activo")
-                                        .font(super::theme::body(11.0))
-                                        .color(accent),
+    let button = scene_button(ui, engine, &presets.active().preset.name, *shuffle, BRAND_BLUE)
+        .on_hover_text(if *shuffle {
+            "Aleatorio · cambiar de escena"
+        } else {
+            "Cambiar de escena"
+        });
+    const COLS: usize = 5;
+    const GAP: f32 = 6.0;
+    let active_id = presets.active_id().to_string();
+    menu::show(Popup::menu(&button), 224.0, |ui| {
+        ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+        // «Aleatorio» es una escena más: la última casilla.
+        // Elegir cualquier otra escena lo apaga.
+        let on = *shuffle;
+        let tiles: Vec<Option<VisualPreset>> =
+            VisualPreset::all().into_iter().map(Some).chain([None]).collect();
+        for row in tiles.chunks(COLS) {
+            ui.horizontal(|ui| {
+                for &item in row {
+                    match item {
+                        Some(preset) => {
+                            let id = builtin_id(preset);
+                            let selected = !on && active_id == id;
+                            let edited =
+                                presets.find(&id).is_some_and(|i| presets.entries()[i].has_draft());
+                            let tile = preset_tile(ui, preset, selected, BRAND_CYAN);
+                            if edited {
+                                ui.painter().circle_filled(
+                                    tile.rect.right_top() + vec2(-6.0, 6.0),
+                                    3.0,
+                                    BRAND_VIOLET,
                                 );
-                                if ghost_button(ui, "Siguiente")
-                                    .on_hover_text("Pasar ya a otra escena")
-                                    .clicked()
-                                {
+                            }
+                            let hover = if edited {
+                                format!("{} · con cambios sin guardar", preset.name())
+                            } else {
+                                preset.name().to_string()
+                            };
+                            if tile.on_hover_text(hover).clicked() {
+                                if active_id != id {
+                                    actions.push(MenuAction::SelectPreset(id));
+                                }
+                                *shuffle = false;
+                                ui.close();
+                            }
+                        }
+                        None => {
+                            if shuffle_tile(ui, on, BRAND_VIOLET)
+                                .on_hover_text(
+                                    "Aleatorio: va cambiando de escena solo \
+                                     (elige cuáles en App · Aleatorio)",
+                                )
+                                .clicked()
+                            {
+                                if on {
+                                    actions.push(MenuAction::ShuffleNext);
+                                } else {
+                                    *shuffle = true;
+                                    // Arranca ya con otra escena.
                                     actions.push(MenuAction::ShuffleNext);
                                 }
-                            });
+                                ui.close();
+                            }
                         }
-                        let custom: Vec<&Entry> = presets
-                            .entries()
-                            .iter()
-                            .filter(|e| e.origin != Origin::Builtin)
-                            .collect();
-                        if !custom.is_empty() {
-                            ui.add_space(4.0);
-                            group_label(ui, "MIS PRESETS E IMPORTADOS");
-                            egui::ScrollArea::vertical()
-                                .max_height(180.0)
-                                .auto_shrink([false, true])
-                                .show(ui, |ui| {
-                                    for entry in custom {
-                                        let selected = entry.preset.id == active_id;
-                                        if preset_row(ui, entry, selected).clicked() {
-                                            if !selected {
-                                                actions.push(MenuAction::SelectPreset(
-                                                    entry.preset.id.clone(),
-                                                ));
-                                            }
-                                            *shuffle = false;
-                                            open = false;
-                                        }
-                                    }
-                                });
-                        }
-                    });
+                    }
+                }
             });
-        if area.response.clicked_elsewhere() && !toggled {
-            open = false;
         }
-    }
-    ctx.data_mut(|d| d.insert_temp(menu_id, open));
+        if on {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Aleatorio activo").font(super::theme::body(11.0)).color(accent),
+                );
+                if ghost_button(ui, "Siguiente").on_hover_text("Pasar ya a otra escena").clicked() {
+                    actions.push(MenuAction::ShuffleNext);
+                }
+            });
+        }
+        let custom: Vec<&Entry> =
+            presets.entries().iter().filter(|e| e.origin != Origin::Builtin).collect();
+        if !custom.is_empty() {
+            ui.add_space(4.0);
+            group_label(ui, "MIS PRESETS E IMPORTADOS");
+            egui::ScrollArea::vertical().max_height(180.0).auto_shrink([false, true]).show(
+                ui,
+                |ui| {
+                    for entry in custom {
+                        let selected = entry.preset.id == active_id;
+                        if preset_row(ui, entry, selected).clicked() {
+                            if !selected {
+                                actions.push(MenuAction::SelectPreset(entry.preset.id.clone()));
+                            }
+                            *shuffle = false;
+                            ui.close();
+                        }
+                    }
+                },
+            );
+        }
+    });
 }
 
 /// Botón grande de la escena activa: icono y nombre. Todo él abre la
@@ -386,10 +324,10 @@ fn scene_button(
     engine: VisualPreset,
     name: &str,
     shuffle: bool,
-    open: bool,
     accent: Color32,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+    let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&response));
     let hovered = response.hovered();
     let painter = ui.painter_at(rect.expand(1.0));
     if hovered || open {
@@ -425,7 +363,7 @@ fn preset_row(ui: &mut Ui, entry: &Entry, selected: bool) -> Response {
     let engine = entry.preset.engine();
     let accent = BRAND_CYAN;
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
     let painter = ui.painter_at(rect);
     let hovered = response.hovered();
     if selected || hovered {
@@ -436,8 +374,10 @@ fn preset_row(ui: &mut Ui, entry: &Entry, selected: bool) -> Response {
         .flatten();
     let text_left = match &thumbnail {
         Some(texture) => {
-            let image =
-                Rect::from_min_size(pos2(rect.left() + 4.0, rect.top() + 4.0), vec2(36.0, 20.0));
+            let image = Rect::from_min_size(
+                pos2(rect.left() + 4.0, rect.center().y - 10.0),
+                vec2(36.0, 20.0),
+            );
             painter.image(
                 texture.id(),
                 image,
@@ -487,6 +427,30 @@ fn preset_row(ui: &mut Ui, entry: &Entry, selected: bool) -> Response {
     response.on_hover_text(format!("{} · {}", entry.preset.name, engine.name()))
 }
 
+/// Fila de un preset con su menú: el botón ⋯ y el clic derecho.
+fn preset_row_with_menu(
+    ui: &mut Ui,
+    entry: &Entry,
+    selected: bool,
+    actions: &mut Vec<MenuAction>,
+) -> Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let width = ui.available_width() - 34.0;
+        let row = ui
+            .allocate_ui(vec2(width, 32.0), |ui| {
+                ui.set_width(width);
+                preset_row(ui, entry, selected)
+            })
+            .inner;
+        let more = icon_button(ui, Glyph::More, BRAND_BLUE, false).on_hover_text("Más opciones");
+        preset_actions(Popup::menu(&more), entry, selected, actions);
+        preset_actions(Popup::context_menu(&row), entry, selected, actions);
+        row
+    })
+    .inner
+}
+
 /// Contexto mutable que comparten las columnas de una pestaña.
 struct TabCtx<'a> {
     config: &'a mut Config,
@@ -510,11 +474,21 @@ fn draw_body(
     accent: Color32,
     actions: &mut Vec<MenuAction>,
 ) {
-    // Dos filas: lo que guarda la escena y lo que es de la app. Todo a la
-    // vista y a un clic, sin ocupar una columna aparte.
+    // Arriba, de quién son los ajustes (la escena o la app); debajo, sus
+    // secciones, todas a la vista y a un clic.
     let nav_bottom = ui
         .scope_builder(UiBuilder::new().max_rect(body).layout(Layout::top_down(Align::Min)), |ui| {
             ui.set_width(body.width());
+            let app_mode = current_tab.group() == TabGroup::General;
+            let options = [
+                ("Escena", "Lo que guarda cada escena"),
+                ("App", "Aleatorio, presets, ventana y audio: igual en todas las escenas"),
+            ];
+            if let Some(picked) = segments(ui, &options, usize::from(app_mode)) {
+                let target = if picked == 0 { TabGroup::Scene } else { TabGroup::General };
+                switch_group(ui, current_tab, target);
+            }
+            ui.add_space(8.0);
             let group = current_tab.group();
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
@@ -562,7 +536,6 @@ fn draw_body(
                                     tab_name,
                                     &config.visual,
                                     presets.saved_params(),
-                                    accent,
                                     actions,
                                 );
                             });
@@ -924,15 +897,16 @@ fn hint(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).font(mono(9.0)).color(INK_FAINT));
 }
 
-/// Botón con confirmación en dos clics: devuelve `true` en el segundo. La
-/// confirmación dura unos segundos: volver más tarde no actúa de un clic.
-fn confirm_button(ui: &mut Ui, key: &str, label: &str, confirm: &str, hover: &str) -> bool {
+/// Confirmación en dos clics: `draw` recibe si ya va por el segundo y devuelve
+/// si se hizo clic. `true` en el segundo. Dura unos segundos: volver más tarde
+/// no actúa de un clic.
+fn confirm_twice(ui: &mut Ui, key: &str, draw: impl FnOnce(&mut Ui, bool) -> bool) -> bool {
     const CONFIRM_SECS: f64 = 3.0;
     let id = Id::unique("veeet-confirm");
     let now = ui.input(|i| i.time);
     let pending = ui.data(|d| d.get_temp::<(String, f64)>(id));
     let armed = pending.is_some_and(|(p, at)| p == key && now - at < CONFIRM_SECS);
-    if !ghost_button(ui, if armed { confirm } else { label }).on_hover_text(hover).clicked() {
+    if !draw(ui, armed) {
         return false;
     }
     if armed {
@@ -945,17 +919,50 @@ fn confirm_button(ui: &mut Ui, key: &str, label: &str, confirm: &str, hover: &st
     false
 }
 
+const CONFIRM_DELETE: &str = "¿Borrar? Clic otra vez";
+
 /// Borrar un preset, con confirmación en dos clics.
 fn delete_button(ui: &mut Ui, id: &str, actions: &mut Vec<MenuAction>) {
-    if confirm_button(
-        ui,
-        &format!("delete:{id}"),
-        "Borrar",
-        "¿Borrar? Clic otra vez",
-        "Borrar este preset",
-    ) {
+    if confirm_twice(ui, &format!("delete:{id}"), |ui, armed| {
+        ghost_button(ui, if armed { CONFIRM_DELETE } else { "Borrar" })
+            .on_hover_text("Borrar este preset")
+            .clicked()
+    }) {
         actions.push(MenuAction::DeletePreset(id.to_string()));
     }
+}
+
+/// Lo que se puede hacer con un preset, en `popup`: su ⋯ o el clic derecho.
+fn preset_actions(popup: Popup<'_>, entry: &Entry, active: bool, actions: &mut Vec<MenuAction>) {
+    let id = &entry.preset.id;
+    menu::show(popup, 190.0, |ui| {
+        let mut done = None;
+        ui.add_enabled_ui(!active, |ui| {
+            let label = if active { "En uso" } else { "Usar" };
+            if menu::action(ui, Lead::Glyph(Glyph::Check), label, "") {
+                done = Some(MenuAction::SelectPreset(id.clone()));
+            }
+        });
+        if menu::action(ui, Lead::Glyph(Glyph::Copy), "Duplicar", "") {
+            done = Some(MenuAction::DuplicatePreset(id.clone()));
+        }
+        if menu::action(ui, Lead::Glyph(Glyph::Export), "Exportar…", "") {
+            done = Some(MenuAction::ExportPreset(id.clone()));
+        }
+        if entry.removable() {
+            menu::line(ui);
+            if confirm_twice(ui, &format!("delete-menu:{id}"), |ui, armed| {
+                let label = if armed { CONFIRM_DELETE } else { "Borrar" };
+                menu::action(ui, Lead::Glyph(Glyph::Trash), label, "")
+            }) {
+                done = Some(MenuAction::DeletePreset(id.clone()));
+            }
+        }
+        if let Some(action) = done {
+            actions.push(action);
+            ui.close();
+        }
+    });
 }
 
 /// Estado de la escena activa y lo que se puede hacer con él: guardar,
@@ -1107,139 +1114,53 @@ fn reset_menu(
     tab_name: &str,
     current: &VisualCfg,
     saved: &VisualCfg,
-    accent: Color32,
     actions: &mut Vec<MenuAction>,
 ) {
-    let menu_id = Id::unique("veeet-reset-menu");
-    let ctx = ui.ctx().clone();
-    let mut open = ctx.data(|d| d.get_temp::<bool>(menu_id)).unwrap_or(false);
+    let id = ui.next_auto_id();
+    let open = Popup::is_id_open(ui.ctx(), id.with("popup"));
     let button = ghost_button(ui, if open { "Restablecer ▴" } else { "Restablecer ▾" })
         .on_hover_text(format!("Volver «{tab_name}» o toda la escena a lo guardado o a fábrica"));
-    let toggled = button.clicked();
-    if toggled {
-        open = !open;
-    }
-    if open {
-        let keys = super::history::scene_keys(tab, current.preset).unwrap_or_default();
-        let factory = VisualCfg::defaults_for(current.preset);
-        let to_saved = !current.same_keys(saved, &keys);
-        let to_factory = !current.same_keys(&factory, &keys);
-        let area = egui::Area::new(menu_id.with("area"))
-            .order(egui::Order::Foreground)
-            .pivot(egui::Align2::RIGHT_TOP)
-            .fixed_pos(button.rect.right_bottom() + vec2(0.0, 6.0))
-            .show(&ctx, |ui| {
-                egui::Frame::new()
-                    .fill(with_alpha(SLATE, 250))
-                    .stroke(Stroke::new(1.0, hairline(16)))
-                    .corner_radius(12.0)
-                    .inner_margin(6.0)
-                    .show(ui, |ui| {
-                        apply_style(ui, accent);
-                        ui.set_width(250.0);
-                        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-                        let options = [
-                            (
-                                ResetTo::Saved,
-                                "Esta sección a lo guardado",
-                                if to_saved {
-                                    format!("«{tab_name}» como en tu versión guardada")
-                                } else {
-                                    "Ya está como lo guardado".to_string()
-                                },
-                                to_saved,
-                            ),
-                            (
-                                ResetTo::Factory,
-                                "Esta sección a fábrica",
-                                if to_factory {
-                                    format!("«{tab_name}» con los valores originales")
-                                } else {
-                                    "Ya está con los valores de fábrica".to_string()
-                                },
-                                to_factory,
-                            ),
-                        ];
-                        for (to, title, sub, enabled) in options {
-                            if ui
-                                .add_enabled_ui(enabled, |ui| menu_row(ui, title, &sub))
-                                .inner
-                                .on_hover_text("Ctrl+Z lo deshace")
-                                .clicked()
-                            {
-                                actions.push(MenuAction::Reset(tab, to));
-                                open = false;
-                            }
-                        }
-                        // Toda la escena, no solo la sección.
-                        ui.add_space(2.0);
-                        let y = ui.cursor().top();
-                        ui.painter().hline(
-                            ui.max_rect().x_range(),
-                            y,
-                            Stroke::new(1.0, hairline(EDGE_REST)),
-                        );
-                        ui.add_space(4.0);
-                        let whole = *current != factory;
-                        if ui
-                            .add_enabled_ui(whole, |ui| {
-                                menu_row(
-                                    ui,
-                                    "Toda la escena a fábrica",
-                                    if whole {
-                                        "Todas las secciones; guarda si te quedas así"
-                                    } else {
-                                        "Ya está con los valores de fábrica"
-                                    },
-                                )
-                            })
-                            .inner
-                            .on_hover_text("Ctrl+Z lo deshace")
-                            .clicked()
-                        {
-                            actions.push(MenuAction::RestoreFactory);
-                            open = false;
-                        }
-                    });
-            });
-        if area.response.clicked_elsewhere() && !toggled {
-            open = false;
-        }
-    }
-    ctx.data_mut(|d| d.insert_temp(menu_id, open));
-}
-
-/// Opción de un menú desplegable: título y una línea de detalle.
-fn menu_row(ui: &mut Ui, title: &str, sub: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-    let enabled = ui.is_enabled();
-    let hovered = response.hovered() && enabled;
-    let painter = ui.painter_at(rect);
-    if hovered {
-        painter.rect_filled(rect, 8.0, hairline(12));
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    painter.text(
-        pos2(rect.left() + 10.0, rect.top() + 8.0),
-        egui::Align2::LEFT_TOP,
-        title,
-        body(11.5),
-        if !enabled {
-            INK_FAINT
-        } else if hovered {
-            INK
+    let keys = super::history::scene_keys(tab, current.preset).unwrap_or_default();
+    let factory = VisualCfg::defaults_for(current.preset);
+    let to_saved = !current.same_keys(saved, &keys);
+    let to_factory = !current.same_keys(&factory, &keys);
+    let whole = *current != factory;
+    let popup = Popup::menu(&button).align(egui::RectAlign::BOTTOM_END);
+    menu::show(popup, 250.0, |ui| {
+        let mut option = |ui: &mut Ui, enabled: bool, title: &str, sub: &str, action| {
+            let clicked = ui
+                .add_enabled_ui(enabled, |ui| menu::detailed(ui, title, sub))
+                .inner
+                .on_hover_text("Ctrl+Z lo deshace")
+                .clicked();
+            if clicked {
+                actions.push(action);
+                ui.close();
+            }
+        };
+        let sub = if to_saved {
+            format!("«{tab_name}» como en tu versión guardada")
         } else {
-            INK_SOFT
-        },
-    );
-    painter.text(
-        pos2(rect.left() + 10.0, rect.top() + 24.0),
-        egui::Align2::LEFT_TOP,
-        sub,
-        mono(9.0),
-        INK_FAINT,
-    );
-    response
+            "Ya está como lo guardado".to_string()
+        };
+        let action = MenuAction::Reset(tab, ResetTo::Saved);
+        option(ui, to_saved, "Esta sección a lo guardado", &sub, action);
+        let sub = if to_factory {
+            format!("«{tab_name}» con los valores originales")
+        } else {
+            "Ya está con los valores de fábrica".to_string()
+        };
+        let action = MenuAction::Reset(tab, ResetTo::Factory);
+        option(ui, to_factory, "Esta sección a fábrica", &sub, action);
+        // Toda la escena, no solo la sección.
+        menu::line(ui);
+        let sub = if whole {
+            "Todas las secciones; guarda si te quedas así"
+        } else {
+            "Ya está con los valores de fábrica"
+        };
+        option(ui, whole, "Toda la escena a fábrica", sub, MenuAction::RestoreFactory);
+    });
 }
 
 fn origin_label(origin: Origin) -> &'static str {
@@ -1345,7 +1266,7 @@ fn tab_library(ui: &mut Ui, cx: &mut TabCtx<'_>) {
             let mine = || cx.presets.entries().iter().filter(|e| e.origin == Origin::User);
             let total = mine().count();
             if total == 0 {
-                hint(ui, "Todavía no creaste ninguno.");
+                hint(ui, "Todavía no has creado ninguno.");
                 return;
             }
             let needle = search_field(ui, "veeet-library-search", "Buscar por nombre o etiqueta");
@@ -1354,7 +1275,7 @@ fn tab_library(ui: &mut Ui, cx: &mut TabCtx<'_>) {
             for entry in mine().filter(|e| preset_matches(&e.preset, &needle)) {
                 shown += 1;
                 let selected = entry.preset.id == active_id;
-                if preset_row(ui, entry, selected).clicked() && !selected {
+                if preset_row_with_menu(ui, entry, selected, cx.actions).clicked() && !selected {
                     cx.actions.push(MenuAction::SelectPreset(entry.preset.id.clone()));
                 }
             }
@@ -1476,57 +1397,64 @@ fn market_card(
 ) {
     let p = &entry.preset;
     let engine = p.engine();
-    egui::Frame::new()
-        .fill(if active { with_alpha(accent, 22) } else { hairline(6) })
-        .stroke(Stroke::new(
-            1.0,
-            if active { with_alpha(accent, 120) } else { hairline(EDGE_REST) },
-        ))
-        .corner_radius(10.0)
-        .inner_margin(10.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if let Some(texture) = super::thumbs::texture(ui.ctx(), &entry.thumbnail()) {
-                let width = ui.available_width();
-                ui.add(
-                    egui::Image::new(&texture)
-                        .fit_to_exact_size(vec2(width, width * 9.0 / 16.0))
-                        .corner_radius(6.0),
-                );
-                ui.add_space(6.0);
-            }
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-                draw_preset_icon(ui.painter(), rect.shrink(4.0), engine, BRAND_BLUE);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(&p.name).font(super::theme::display(12.5)).color(INK));
-                    let mut meta = engine.name().to_string();
-                    if !p.author.is_empty() {
-                        meta = format!("{meta} · por {}", p.author);
+    let card = ui.scope_builder(UiBuilder::new().sense(Sense::click()), |ui| {
+        egui::Frame::new()
+            .fill(if active { with_alpha(accent, 22) } else { hairline(6) })
+            .stroke(Stroke::new(
+                1.0,
+                if active { with_alpha(accent, 120) } else { hairline(EDGE_REST) },
+            ))
+            .corner_radius(10.0)
+            .inner_margin(10.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if let Some(texture) = super::thumbs::texture(ui.ctx(), &entry.thumbnail()) {
+                    let width = ui.available_width();
+                    ui.add(
+                        egui::Image::new(&texture)
+                            .fit_to_exact_size(vec2(width, width * 9.0 / 16.0))
+                            .corner_radius(6.0),
+                    );
+                    ui.add_space(6.0);
+                }
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                    draw_preset_icon(ui.painter(), rect.shrink(4.0), engine, BRAND_BLUE);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(&p.name).font(super::theme::display(12.5)).color(INK),
+                        );
+                        let mut meta = engine.name().to_string();
+                        if !p.author.is_empty() {
+                            meta = format!("{meta} · por {}", p.author);
+                        }
+                        meta = format!("{meta} · v{}", p.version);
+                        if !p.tags.is_empty() {
+                            meta = format!("{meta} · #{}", p.tags.join(" #"));
+                        }
+                        hint(ui, &meta);
+                    });
+                });
+                if !p.description.is_empty() {
+                    ui.add(Label::new(RichText::new(&p.description).color(INK_SOFT)).wrap());
+                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if active {
+                        ui.add_enabled_ui(false, |ui| accent_button(ui, "En uso", accent));
+                    } else if accent_button(ui, "Usar", accent).clicked() {
+                        actions.push(MenuAction::SelectPreset(p.id.clone()));
                     }
-                    meta = format!("{meta} · v{}", p.version);
-                    if !p.tags.is_empty() {
-                        meta = format!("{meta} · #{}", p.tags.join(" #"));
+                    if ghost_button(ui, "Duplicar para editar").clicked() {
+                        actions.push(MenuAction::DuplicatePreset(p.id.clone()));
                     }
-                    hint(ui, &meta);
+                    let more = icon_button(ui, Glyph::More, BRAND_BLUE, false)
+                        .on_hover_text("Más opciones");
+                    preset_actions(Popup::menu(&more), entry, active, actions);
                 });
             });
-            if !p.description.is_empty() {
-                ui.add(Label::new(RichText::new(&p.description).color(INK_SOFT)).wrap());
-            }
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if active {
-                    ui.add_enabled_ui(false, |ui| accent_button(ui, "En uso", accent));
-                } else if accent_button(ui, "Usar", accent).clicked() {
-                    actions.push(MenuAction::SelectPreset(p.id.clone()));
-                }
-                if ghost_button(ui, "Duplicar para editar").clicked() {
-                    actions.push(MenuAction::DuplicatePreset(p.id.clone()));
-                }
-                delete_button(ui, &p.id, actions);
-            });
-        });
+    });
+    preset_actions(Popup::context_menu(&card.response), entry, active, actions);
     ui.add_space(6.0);
 }
 

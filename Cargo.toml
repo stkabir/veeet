@@ -1,6 +1,6 @@
 [package]
 name = "veeet"
-version = "0.9.3"
+version = "0.9.4"
 authors = ["Stay True <https://staytruemx.com>"]
 homepage = "https://veeet.staytruemx.com"
 edition = "2024"

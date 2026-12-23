@@ -10,6 +10,8 @@
 mod describe;
 pub mod dock;
 pub mod history;
+mod menu;
+pub mod quick;
 mod scene;
 mod theme;
 pub mod thumbs;
@@ -74,7 +76,7 @@ impl MenuTab {
             Self::Grid => "Mosaico",
             Self::Reaction => "Reacción",
             Self::Library => "Mis presets",
-            Self::Market => "Marketplace",
+            Self::Market => "Galería",
             Self::Shuffle => "Aleatorio",
             Self::Window => "Ventana",
             Self::Audio => "Fuente de audio",
@@ -123,6 +125,8 @@ pub enum ResetTo {
 /// Efectos que la UI pide a la aplicación.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuAction {
+    /// Abrir el panel con todos los ajustes.
+    Open,
     /// Cerrar el dock (y guardar la config).
     Close,
     /// Restablecer solo los ajustes de la pestaña indicada.

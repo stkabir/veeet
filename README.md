@@ -114,7 +114,8 @@ veeet = { path = "../music-player", default-features = false }
 |---|---|
 | `Ctrl+Alt+P` | Abrir/cerrar el menú (riel derecho) |
 | `F11` | Entrar/salir de pantalla completa |
-| `Esc` | Cierra el cajón, luego el menú y, en pantalla completa, sale de ella |
+| Clic derecho en la escena | Menú rápido (también en el botón `⋯` de la barra de título) |
+| `Esc` | Cierra el menú desplegado, luego el panel y, en pantalla completa, sale de ella |
 | `Ctrl+Alt+Shift+M` | Alternar ventana ↔ pantalla completa |
 | `Ctrl+Alt+T` | Activar/desactivar click-through en overlay avanzado |
 | `Ctrl+Alt+D` | Mostrar/ocultar el HUD de diagnóstico |
@@ -130,10 +131,13 @@ Doble clic en el riel de un slider lo devuelve a su valor de fábrica. «Sorpré
 (pestaña de la escena) varía sus ajustes al azar; `Ctrl+Z` lo deshace. Las escenas
 propias guardan una miniatura (`user/<id>.png`) que viaja al exportarlas.
 
-También puedes abrir el menú con la **píldora de ajustes** en el borde derecho. El
-riel derecho muestra la escena activa y cuatro ajustes rápidos verticales; la
-flecha hace crecer el cajón con el resto de ajustes por pestañas. El centro de la
-pantalla queda siempre libre. En pantalla completa el cursor y la interfaz se ocultan después de 2.5 s de
+El **menú rápido** cambia de escena, modo aleatorio, fuente de audio y ventana sin
+abrir el panel; cada grupo dice a la derecha lo que tiene elegido. «Todos los
+ajustes…» abre el panel, igual que la **píldora de ajustes** del borde derecho. El
+panel separa lo que guarda cada **Escena** de lo que es de la **App**, y en «Mis
+presets» y «Galería» cada preset tiene su menú `⋯` (también con clic derecho) para
+usarlo, duplicarlo, exportarlo o borrarlo. El centro de la pantalla queda siempre
+libre. En pantalla completa el cursor y la interfaz se ocultan después de 2.5 s de
 inactividad; aparecen al mover el mouse.
 
 ## Ventana y modos
@@ -144,7 +148,7 @@ inactividad; aparecen al mover el mouse.
   a la izquierda) y la sigue al moverlo o redimensionarlo.
 - **Pantalla completa**: F11. `Esc` sale y devuelve la ventana a
   su geometría anterior.
-- **Modos sin bordes** (pestaña Ventana del cajón), para casos especiales:
+- **Modos sin bordes** (menú rápido › Ventana, o App › Ventana en el panel), para casos especiales:
   - **Acoplar sin bordes**: tira sin bordes pegada a Spotify.
   - **Overlay translúcido**: cubre la ventana de Spotify y permite click-through.
 

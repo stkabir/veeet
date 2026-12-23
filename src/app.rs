@@ -17,7 +17,7 @@ use crate::render;
 use crate::shuffle::{self, Shuffle};
 use crate::ui::history::{self, History, Snapshot};
 use crate::ui::titlebar;
-use crate::ui::{MenuAction, MenuTab, dock};
+use crate::ui::{MenuAction, MenuTab, dock, quick};
 use crate::update::{UpdateState, Updater};
 
 const TICK: Duration = Duration::from_millis(16);
@@ -67,6 +67,8 @@ pub struct VeeetApp {
     click_through: bool,
     debug: bool,
     show_menu: bool,
+    /// El menú rápido estaba abierto: al cerrarse se guarda la config.
+    quick_open: bool,
     menu_tab: MenuTab,
     /// Pila de deshacer de los cambios hechos en el menú.
     history: History,
@@ -184,6 +186,7 @@ impl VeeetApp {
             user_visible: true,
             debug: std::env::args().any(|arg| arg == "--debug"),
             show_menu: false,
+            quick_open: false,
             menu_tab: MenuTab::default(),
             history: History::default(),
             audio,
@@ -205,7 +208,7 @@ impl VeeetApp {
             presets,
             notice: (!intro_shown).then(|| {
                 (
-                    "Mueve el mouse o pulsa Ctrl+Alt+P para los ajustes · ← → cambian de escena"
+                    "Clic derecho o Ctrl+Alt+P para los ajustes · ← → cambian de escena"
                         .to_string(),
                     now,
                 )
@@ -237,14 +240,14 @@ impl VeeetApp {
 
         if self.config.mode == WindowMode::Fullscreen {
             let down = self.hwnd.is_some_and(platform::escape_pressed);
-            if down && !self.esc_down && !self.close_menu_step() {
+            if down && !self.esc_down && !self.close_menu_step(ctx) {
                 self.set_mode(WindowMode::Windowed);
             }
             self.esc_down = down;
         } else {
             self.esc_down = false;
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                self.close_menu_step();
+                self.close_menu_step(ctx);
             }
         }
 
@@ -362,7 +365,7 @@ impl VeeetApp {
     /// interceptan: Ctrl+Z y las flechas son del campo.
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, KeyboardShortcut, Modifiers};
-        if ctx.egui_wants_keyboard_input() {
+        if ctx.text_edit_focused() {
             return;
         }
         let shortcut = |mods: Modifiers, key: Key| {
@@ -382,6 +385,10 @@ impl VeeetApp {
         };
         if let Some(action) = action {
             self.apply_menu_action(action);
+        }
+        // Con un menú abierto las flechas recorren sus opciones.
+        if egui::Popup::is_any_open(ctx) {
+            return;
         }
         if shortcut(Modifiers::NONE, Key::ArrowRight) {
             self.step_preset(1);
@@ -557,7 +564,8 @@ impl VeeetApp {
         let ui_visible = !fullscreen
             || !self.config.window.ui_auto_hide
             || now.duration_since(self.last_ui_interaction) < UI_HIDE_DELAY
-            || self.show_menu;
+            || self.show_menu
+            || self.quick_open;
         let want_cursor_hidden = fullscreen && !ui_visible && self.user_visible;
         if self.applied_cursor_hidden != Some(want_cursor_hidden) {
             if let Some(window) = frame.winit_window() {
@@ -773,16 +781,35 @@ impl VeeetApp {
         !self.config.window.ui_auto_hide
             || now.duration_since(self.last_ui_interaction) < UI_HIDE_DELAY
             || self.show_menu
+            || self.quick_open
     }
 
-    /// Cierra el menú. Devuelve `false` si no estaba abierto.
-    fn close_menu_step(&mut self) -> bool {
-        if self.show_menu {
+    /// `Esc` cierra un nivel por vez: el menú desplegado, luego el panel.
+    /// Devuelve `false` si no había nada abierto.
+    fn close_menu_step(&mut self, ctx: &egui::Context) -> bool {
+        if egui::Popup::is_any_open(ctx) {
+            // El propio menú se cierra al recibir la tecla.
+            true
+        } else if self.show_menu {
             self.apply_menu_action(MenuAction::Close);
             true
         } else {
             false
         }
+    }
+
+    /// Menú rápido en `popup`, con el mismo historial que el panel.
+    /// `opening`: el clic que lo abre fue en este frame. Devuelve si quedó
+    /// abierto.
+    fn draw_quick(&mut self, ctx: &egui::Context, popup: egui::Popup<'_>, opening: bool) -> bool {
+        if !opening && !popup.is_open() {
+            return false;
+        }
+        let id = popup.get_id();
+        let before = Snapshot::of(&self.config);
+        let actions = quick::show(popup, &mut self.config, &self.presets, &self.audio_apps);
+        self.apply_ui(ctx, before, actions);
+        egui::Popup::is_id_open(ctx, id)
     }
 
     fn draw_menu(&mut self, ui: &mut egui::Ui, content: egui::Rect) {
@@ -818,6 +845,12 @@ impl VeeetApp {
             &mut self.presets,
             &status,
         );
+        self.apply_ui(&ctx, before, actions);
+    }
+
+    /// Registra en el historial lo que cambió la UI desde `before` y ejecuta
+    /// sus efectos.
+    fn apply_ui(&mut self, ctx: &egui::Context, before: Snapshot, actions: Vec<MenuAction>) {
         // Un gesto (arrastre de slider) termina al soltar el puntero.
         let gesture_active = ctx.input(|i| i.pointer.any_down());
         let undoing = actions.iter().any(|a| matches!(a, MenuAction::Undo | MenuAction::Redo));
@@ -834,6 +867,10 @@ impl VeeetApp {
     /// Ejecuta los efectos que pide la UI.
     fn apply_menu_action(&mut self, action: MenuAction) {
         match action {
+            MenuAction::Open => {
+                self.show_menu = true;
+                self.last_ui_interaction = Instant::now();
+            }
             MenuAction::Close => {
                 self.show_menu = false;
                 self.save_config();
@@ -1210,6 +1247,10 @@ impl eframe::App for VeeetApp {
         ui.painter()
             .add(eframe::egui_wgpu::Callback::new_paint_callback(visible, render::WaveCallback));
 
+        // Debajo de todo lo demás: el clic derecho que no toma otro control.
+        let scene_area =
+            ui.interact(visible, egui::Id::unique("veeet-scene-area"), egui::Sense::click());
+
         let now = Instant::now();
         let show_handle = !self.show_menu
             && !self.config.mode.is_advanced()
@@ -1235,6 +1276,7 @@ impl eframe::App for VeeetApp {
         let pointer_in = ctx.input(|i| i.pointer.hover_pos().is_some());
         let bar_wanted = windowed
             && (self.show_menu
+                || self.quick_open
                 || (pointer_in && now.duration_since(self.last_ui_interaction) < UI_HIDE_DELAY));
         let bar_t =
             ctx.animate_bool_with_time(egui::Id::unique("veeet-titlebar"), bar_wanted, 0.18);
@@ -1242,7 +1284,8 @@ impl eframe::App for VeeetApp {
             ctx.request_repaint();
         }
         let scene = self.presets.active().preset.name.clone();
-        if titlebar::draw(ui, visible, bar_t, &scene) == Some(titlebar::TitleAction::Fullscreen) {
+        let title = titlebar::draw(ui, visible, bar_t, &scene);
+        if title.as_ref().is_some_and(|t| t.fullscreen) {
             self.set_mode(WindowMode::Fullscreen);
         }
         // Lo de la app empieza debajo de la barra, para no taparse.
@@ -1274,6 +1317,16 @@ impl eframe::App for VeeetApp {
         if self.comparing {
             toast(ui, visible, "Fábrica · suelta C para volver a tus ajustes", true);
         }
+        let from_scene = egui::Popup::context_menu(&scene_area);
+        let mut quick_open = self.draw_quick(&ctx, from_scene, scene_area.secondary_clicked());
+        if let Some(title) = &title {
+            let from_bar = egui::Popup::menu(&title.more);
+            quick_open |= self.draw_quick(&ctx, from_bar, title.more.clicked());
+        }
+        if self.quick_open && !quick_open {
+            self.save_config();
+        }
+        self.quick_open = quick_open;
         // Al final, para que los bordes ganen al resto al redimensionar.
         if windowed {
             titlebar::resize_edges(ui, visible);

@@ -1,30 +1,39 @@
-# Transport Dock
+# Menús de Veeet
 
 ## Dirección
 
-El menú se inspira en la barra de transporte de un DAW. Es una franja de controles
-que siempre está a mano, abajo, y nunca tapa lo que se escucha. La música ocupa el
-centro de la pantalla. El menú vive en el borde y sube solo cuando se le pide.
+La música ocupa el centro de la pantalla. Los controles viven en el borde derecho o
+salen donde se piden, y nunca se quedan encima de lo que se escucha.
 
-El menú tiene tres niveles de presencia:
+Hay tres niveles de presencia:
 
-1. **Handle**: una píldora de 52 × 28 px abajo al centro, con un engrane y un punto
-   del color del preset activo. Se oculta junto con el cursor en pantalla completa.
-2. **Dock**: una barra flotante de 64 px de alto y hasta 760 px de ancho. A la
-   izquierda están los chips de preset; el activo se expande con su nombre. Al centro
-   hay dos ajustes rápidos: Glow y el ajuste principal del preset (Sensibilidad,
-   Curva o Radio). A la derecha están la flecha del cajón y el botón de cerrar.
-3. **Cajón**: sube 8 px por encima del dock con una animación de 180 ms (opacidad y
-   desplazamiento). Tiene pestañas subrayadas (Preset · Luz · Grid · Ventana · Audio)
-   y dos columnas cuando el ancho llega a 520 px. Solo el contenido se desplaza; el
-   pie con Guardar, Restablecer, Ocultar y Salir queda fijo.
-   La pestaña Audio tiene la fuente (Automático o Todo el sistema), la etiqueta
-   de lo que se captura y la lista *Apps con audio*: una fila por app, con un
-   punto de actividad, su nombre y el título de su ventana. Al pulsar una fila
-   se fija esa app. Restablecer vuelve a Automático.
+1. **Píldora**: en el borde derecho, con un engrane y un punto violeta. Se oculta
+   junto con el cursor en pantalla completa.
+2. **Menú rápido** (`src/ui/quick.rs`): sale con clic derecho sobre la escena o con
+   el botón ⋯ de la barra de título. Tiene lo que más se cambia: escena, aleatorio,
+   audio, ventana, guardar y pantalla completa.
+3. **Panel** (`src/ui/dock.rs`): 300 px a la derecha, de arriba abajo. Arriba la
+   escena activa; debajo, un control de dos opciones, **Escena** y **App**, separa lo
+   que guarda cada escena de lo que es igual en todas; luego las secciones como chips.
+   Al pie, el estado de la escena, guardar, deshacer y rehacer.
 
-`Esc` cierra un nivel por vez: primero el cajón, luego el dock y, en pantalla
-completa, sale de ella.
+`Esc` cierra un nivel por vez: primero el menú desplegado, luego el panel y, en
+pantalla completa, sale de ella.
+
+## Un solo menú
+
+Todos los menús usan `src/ui/menu.rs`: el rápido, la rejilla de escenas,
+«Restablecer» y el ⋯ de cada preset.
+
+- El glifo va al frente y, a la derecha, lo elegido, para leerlo sin abrirlo.
+- Elegir una de varias lleva palomita; prender y apagar lleva interruptor.
+- Un menú sigue abierto mientras se prueban opciones y se cierra al hacer algo
+  definitivo, al hacer clic fuera o con `Esc`.
+- Las opciones miden 32 px de alto. Las listas largas se desplazan, y ningún menú
+  pasa del alto de la ventana.
+- Las flechas recorren las opciones y entran a los submenús. Con un menú abierto no
+  cambian de escena; `Ctrl+Z` sigue funcionando.
+- Borrar pide un segundo clic en menos de 3 segundos.
 
 ## Tokens
 
@@ -32,8 +41,8 @@ Los tokens están en `src/ui/theme.rs`.
 
 | Token | Valor | Uso |
 |---|---|---|
-| `OBSIDIAN` | `rgb(10,12,16)` α 242 | dock y handle |
-| `SLATE` | `rgb(14,17,22)` α 246 | cajón, un nivel por encima del dock |
+| `OBSIDIAN` | `rgb(10,12,16)` α 150 | panel (la píldora, α 225) |
+| `SLATE` | `rgb(14,17,22)` | menús, un nivel por encima del panel |
 | `WELL` | `rgb(5,7,10)` | rieles, cápsulas y pistas, hundidos |
 | `INK` · `INK_SOFT` · `INK_MUTED` · `INK_FAINT` | grises 238 · 195 · 135 · 95 | cuatro niveles de texto |
 | bordes | blanco α 12 / 26 | reposo / hover |
@@ -43,16 +52,16 @@ Los tokens están en `src/ui/theme.rs`.
 blanco hielo `(200,215,255)` Huracán, turquesa `(90,225,225)` Niagara y coral
 `(255,140,110)` Windmill. El acento solo aparece en el control
 activo: el relleno del riel, la pestaña actual, el chip seleccionado, el interruptor
-encendido, Guardar y el hilo superior del cajón.
+encendido y Guardar.
 
 **Profundidad.** La profundidad se marca solo con bordes capilares y saltos mínimos
-de luminosidad. La única sombra es la que separa el dock del visualizador.
+de luminosidad. La única sombra es la de los menús.
 
 **Tipografía.** Outfit para pestañas, microetiquetas y nombres de preset. Instrument
 Sans de 11 px para las etiquetas. Geist Mono de 10 px para valores y estado.
 
-**Espaciado.** La base es de 4 px. El dock tiene 12 px de padding y el cajón 16-18 px.
-Los radios son de 6 px en controles, 12 px en chips y 18 px en el dock.
+**Espaciado.** La base es de 4 px. El panel tiene 14 px de padding y los menús 6 px.
+Los radios son de 6 px en controles, 12 px en menús y 18 px en el panel.
 
 ## Controles
 

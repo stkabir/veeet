@@ -491,6 +491,15 @@ pub enum Glyph {
     Plus,
     /// Volver a lo guardado: arco hacia una barra.
     Revert,
+    /// Menú de más opciones.
+    More,
+    /// Fuente de audio.
+    Wave,
+    Save,
+    Copy,
+    Export,
+    Trash,
+    Check,
 }
 
 /// Chip de la navegación del menú: la sección elegida, rellena del acento.
@@ -601,6 +610,60 @@ pub fn paint_glyph(painter: &egui::Painter, c: egui::Pos2, glyph: Glyph, color: 
                 painter.circle_filled(egui::pos2(c.x + knob, y), 2.2, color);
             }
         }
+        Glyph::More => {
+            for x in [-5.0, 0.0, 5.0] {
+                painter.circle_filled(c + vec2(x, 0.0), 1.5, color);
+            }
+        }
+        Glyph::Wave => {
+            for (x, h) in [(-6.0, 2.0), (-3.0, 5.0), (0.0, 3.0), (3.0, 6.0), (6.0, 2.0)] {
+                painter.line_segment([c + vec2(x, -h), c + vec2(x, h)], Stroke::new(1.4, color));
+            }
+        }
+        Glyph::Save => {
+            // Flecha que baja a una bandeja.
+            let thin = Stroke::new(1.4, color);
+            painter.line_segment([c + vec2(0.0, -6.0), c + vec2(0.0, 2.0)], thin);
+            painter.line_segment([c + vec2(-3.0, -1.0), c + vec2(0.0, 2.0)], thin);
+            painter.line_segment([c + vec2(3.0, -1.0), c + vec2(0.0, 2.0)], thin);
+            tray(painter, c, thin);
+        }
+        Glyph::Export => {
+            let thin = Stroke::new(1.4, color);
+            painter.line_segment([c + vec2(0.0, -6.0), c + vec2(0.0, 2.0)], thin);
+            painter.line_segment([c + vec2(-3.0, -3.0), c + vec2(0.0, -6.0)], thin);
+            painter.line_segment([c + vec2(3.0, -3.0), c + vec2(0.0, -6.0)], thin);
+            tray(painter, c, thin);
+        }
+        Glyph::Copy => {
+            let thin = Stroke::new(1.4, color);
+            let front = Rect::from_min_max(c + vec2(-2.0, -2.0), c + vec2(6.0, 6.0));
+            painter.rect_stroke(front, 1.5, thin, StrokeKind::Middle);
+            let back = vec![
+                c + vec2(-3.5, 2.5),
+                c + vec2(-6.0, 2.5),
+                c + vec2(-6.0, -6.0),
+                c + vec2(2.5, -6.0),
+                c + vec2(2.5, -3.5),
+            ];
+            painter.add(egui::Shape::line(back, thin));
+        }
+        Glyph::Trash => {
+            let thin = Stroke::new(1.4, color);
+            painter.line_segment([c + vec2(-5.5, -4.0), c + vec2(5.5, -4.0)], thin);
+            painter.line_segment([c + vec2(-2.0, -6.0), c + vec2(2.0, -6.0)], thin);
+            let bin = vec![
+                c + vec2(-4.0, -4.0),
+                c + vec2(-3.2, 6.0),
+                c + vec2(3.2, 6.0),
+                c + vec2(4.0, -4.0),
+            ];
+            painter.add(egui::Shape::line(bin, thin));
+        }
+        Glyph::Check => {
+            let check = vec![c + vec2(-5.0, 0.0), c + vec2(-1.5, 3.5), c + vec2(5.0, -4.0)];
+            painter.add(egui::Shape::line(check, stroke));
+        }
         Glyph::Minimize => {
             painter
                 .line_segment([c + vec2(-5.0, 0.0), c + vec2(5.0, 0.0)], Stroke::new(1.2, color));
@@ -634,6 +697,57 @@ pub fn paint_glyph(painter: &egui::Painter, c: egui::Pos2, glyph: Glyph, color: 
             }
         }
     }
+}
+
+/// Bandeja de los glifos de guardar y exportar.
+fn tray(painter: &egui::Painter, c: egui::Pos2, stroke: Stroke) {
+    let points =
+        vec![c + vec2(-6.0, 2.5), c + vec2(-6.0, 6.0), c + vec2(6.0, 6.0), c + vec2(6.0, 2.5)];
+    painter.add(egui::Shape::line(points, stroke));
+}
+
+/// Control de dos o más opciones a todo lo ancho. Devuelve la que se eligió.
+pub fn segments(ui: &mut Ui, options: &[(&str, &str)], selected: usize) -> Option<usize> {
+    let (track, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+    ui.painter().rect(
+        track,
+        9.0,
+        with_alpha(WELL, 150),
+        Stroke::new(1.0, hairline(EDGE_REST)),
+        StrokeKind::Inside,
+    );
+    let width = track.width() / options.len() as f32;
+    let mut picked = None;
+    for (i, (label, hint)) in options.iter().enumerate() {
+        let rect = Rect::from_min_size(
+            pos2(track.left() + i as f32 * width, track.top()),
+            vec2(width, track.height()),
+        );
+        let response = ui
+            .interact(rect, ui.scope_id().with(("segment", *label)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(*hint);
+        let on = i == selected;
+        if on {
+            ui.painter().rect_filled(rect.shrink(3.0), 6.0, hairline(34));
+        }
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect.shrink(3.0),
+                6.0,
+                Stroke::new(1.0, INK_SOFT),
+                StrokeKind::Inside,
+            );
+        }
+        let ink = if on || response.hovered() { INK } else { INK_MUTED };
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, display(12.0), ink);
+        response
+            .widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *label));
+        if response.clicked() {
+            picked = Some(i);
+        }
+    }
+    picked
 }
 
 pub fn accent_button(ui: &mut Ui, text: &str, accent: Color32) -> Response {

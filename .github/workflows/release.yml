@@ -1,7 +1,7 @@
 name: Release
 
-# Publicar: subir `version` en Cargo.toml, commit y luego
-#   git tag v0.9.1 && git push --tags
+# Publicar: con todo en main, subir `version` en Cargo.toml (sin commit) y luego
+#   pnpm release "Qué cambió en esta versión"
 # El Release resultante lo usan la landing (descarga directa) y el
 # actualizador de la app (src/update.rs). Los nombres de asset son fijos.
 
@@ -60,7 +60,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # checkout baja la etiqueta sin su mensaje: se pide completa. Si se creó a
+          # mano y sin mensaje, GitHub genera las notas.
+          git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          if [ "$(git cat-file -t "refs/tags/${GITHUB_REF_NAME}")" = tag ]; then
+            git for-each-ref --format='%(contents)' "refs/tags/${GITHUB_REF_NAME}" > "$RUNNER_TEMP/notes.md"
+            notes=(--notes-file "$RUNNER_TEMP/notes.md")
+          else
+            notes=(--generate-notes)
+          fi
           gh release create "${GITHUB_REF_NAME}" \
             dist/* \
             --title "Veeet ${GITHUB_REF_NAME#v}" \
-            --generate-notes
+            "${notes[@]}"

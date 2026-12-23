@@ -55,15 +55,17 @@ pub fn paint_logo(ui: &Ui, rect: Rect, alpha: f32) {
     }
 }
 
-/// Lo que la barra pide a la app (lo demás lo resuelve con la ventana).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TitleAction {
-    Fullscreen,
+/// Lo que la barra deja a la app (lo demás lo resuelve con la ventana).
+pub struct TitleOutput {
+    /// Se pidió pantalla completa.
+    pub fullscreen: bool,
+    /// Botón ⋯, de donde sale el menú rápido.
+    pub more: Response,
 }
 
 /// Barra de título sobre `content`, con opacidad `t` (0 = oculta).
 /// `subtitle` es la escena activa.
-pub fn draw(ui: &mut Ui, content: Rect, t: f32, subtitle: &str) -> Option<TitleAction> {
+pub fn draw(ui: &mut Ui, content: Rect, t: f32, subtitle: &str) -> Option<TitleOutput> {
     if t <= 0.01 {
         return None;
     }
@@ -96,7 +98,7 @@ pub fn draw(ui: &mut Ui, content: Rect, t: f32, subtitle: &str) -> Option<TitleA
         display(14.0),
         alpha(INK),
     );
-    let buttons_w = 4.0 * BUTTON_W;
+    let buttons_w = 5.0 * BUTTON_W;
     let sub_left = name.right() + 10.0;
     let sub_max = (bar.right() - buttons_w - 12.0 - sub_left).max(0.0);
     if sub_max > 30.0 {
@@ -126,7 +128,6 @@ pub fn draw(ui: &mut Ui, content: Rect, t: f32, subtitle: &str) -> Option<TitleA
     logo_hover.on_hover_text(format!("Veeet {CURRENT_VERSION} · {CREDIT}"));
 
     // Botones de la ventana, de derecha a izquierda.
-    let mut action = None;
     let mut x = bar.right() - BUTTON_W;
     let mut button = |glyph: Glyph, hint: &str, danger: bool| -> Response {
         let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(BUTTON_W, TITLE_H));
@@ -144,10 +145,9 @@ pub fn draw(ui: &mut Ui, content: Rect, t: f32, subtitle: &str) -> Option<TitleA
     if button(Glyph::Minimize, "Minimizar", false).clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
     }
-    if button(Glyph::Fullscreen, "Pantalla completa (F11)", false).clicked() {
-        action = Some(TitleAction::Fullscreen);
-    }
-    action
+    let fullscreen = button(Glyph::Fullscreen, "Pantalla completa (F11)", false).clicked();
+    let more = button(Glyph::More, "Menú rápido (o clic derecho en la escena)", false);
+    Some(TitleOutput { fullscreen, more })
 }
 
 /// Botón de la barra de título: sin borde, con fondo al pasar el mouse
