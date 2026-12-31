@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Veeet
+Comment=Visualizador de audio reactivo
+Comment[en]=Audio-reactive visualizer
+Exec=veeet
+Icon=veeet
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=música;audio;visualizador;music;visualizer;
+StartupWMClass=veeet

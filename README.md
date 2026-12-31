@@ -1,6 +1,6 @@
 # Veeet
 
-Visualizador de audio reactivo para Windows, escrito en Rust. Captura con WASAPI
+Visualizador de audio reactivo para Windows, y en beta para Mac y Linux, escrito en Rust. Captura con WASAPI
 el audio de la app que esté sonando (Spotify, el navegador…) y dibuja treinta y
 ocho presets sobre wgpu, con el bloom real de
 UnrealBloomPass: **Cuerda**, **Anillo**, **Membrana**,
@@ -23,6 +23,35 @@ recreaciones originales estilo Windows Media Player y muchas más.
 ![Veeet · Scope](docs/scope.png)
 
 ![Riel derecho con el cajón de ajustes](docs/dock.png)
+
+## Mac y Linux (beta)
+
+Los instaladores están en [Releases](https://github.com/stkabir/veeet/releases), en las
+versiones marcadas como beta:
+
+| Sistema | Archivo |
+|---|---|
+| macOS 14.6 o posterior, Intel y Apple Silicon | `Veeet-mac.dmg` |
+| Ubuntu 24.04, Debian 13 o posterior, de 64 bits | `Veeet-linux.deb` o `Veeet-linux.AppImage` |
+
+**Mac.** Arrastra Veeet a Aplicaciones. Todavía no tiene la firma de Apple, así que la
+primera vez macOS lo bloquea: ábrelo, cierra el aviso y ve a Ajustes del Sistema →
+Privacidad y seguridad → Abrir de todos modos. Luego pide permiso para grabar el audio
+del sistema. Sin él la escena no reacciona; se cambia en Privacidad y seguridad →
+Grabación de pantalla y audio del sistema. Tras instalar una versión nueva puede volver
+a pedirlo.
+
+**Linux.** Instala el .deb con `sudo apt install ./Veeet-linux.deb`. El AppImage no se
+instala: dale permiso de ejecución y ábrelo. El audio llega por PulseAudio o PipeWire.
+
+Diferencias con Windows:
+
+- Escucha todo lo que suena. No se puede elegir una app ni seguir a la que suena.
+- En Mac, si la salida de audio también tiene micrófono (algunas interfaces USB), no se
+  puede escuchar: hay que elegir otra salida.
+- En Linux con Wayland no funcionan los atajos globales, y «Siempre visible» depende del
+  escritorio.
+- No se actualiza solo. En Ajustes › Ventana, «Ver versiones» abre la página de descargas.
 
 ## Qué hace
 
@@ -87,17 +116,18 @@ recreaciones originales estilo Windows Media Player y muchas más.
 - **UnrealBloomPass real**: 5 mips, kernels personalizados de Vizz, high-pass,
   composición y mezcla aditiva.
 - Panel de ajustes rediseñado con tarjetas de preset, tipografía propia y pie fijo.
-- Opción **Seguir a Spotify** para acoplar la ventana normal junto a Spotify sin
-  quitar la barra de título.
 
 ## Requisitos
 
-- Windows 10/11 de 64 bits.
+- Windows 10/11 de 64 bits, o los sistemas de [Mac y Linux](#mac-y-linux-beta).
 - Rust 1.95 o superior (solo para compilar).
 - Algo sonando: Spotify, un navegador, un reproductor… cualquier app que use el
   modo compartido de Windows.
 
 ## Compilar y ejecutar
+
+En Linux hacen falta antes `pkg-config` y `libasound2-dev`. En Mac basta con las
+herramientas de Xcode.
 
 ```powershell
 cargo build --release
@@ -120,11 +150,18 @@ $env:VEEET_PRESET = "ring"
 El binario de release no abre consola. Para ver el HUD de diagnóstico y los logs usa
 el binario de desarrollo con `cargo run -- --debug`.
 
+### Instaladores de Mac y Linux
+
+El workflow **Beta Mac y Linux** los compila y los prueba al subir la rama `mac-linux` o
+a mano desde la pestaña Actions, y los deja como archivos de la ejecución. Una etiqueta
+`beta-X.Y.Z`, con la versión de `Cargo.toml`, crea además un prerelease. El actualizador
+de Windows no lo ve.
+
 ### Como biblioteca
 
 Veeet es el editor de las escenas; otra app (Rust'n'Roll) las pinta con el núcleo
 del crate. Sin el feature `editor` quedan solo el análisis, el render y los presets,
-sin dependencias de Windows (WASAPI, atajos, actualizaciones):
+sin nada propio de un sistema (captura de audio, atajos, actualizaciones):
 
 ```toml
 veeet = { path = "../veeet", default-features = false }
@@ -142,7 +179,6 @@ veeet = { path = "../veeet", default-features = false }
 | Clic derecho en la escena | Menú rápido (también en el botón `⋯` de la barra de título) |
 | `Esc` | Cierra el menú desplegado, luego el panel y, en pantalla completa, sale de ella |
 | `Ctrl+Alt+Shift+M` | Alternar ventana ↔ pantalla completa |
-| `Ctrl+Alt+T` | Activar/desactivar click-through en overlay avanzado |
 | `Ctrl+Alt+D` | Mostrar/ocultar el HUD de diagnóstico |
 | `Ctrl+Alt+V` | Mostrar/ocultar la ventana |
 | `Ctrl+Alt+Q` | Guardar la configuración y salir |
@@ -156,8 +192,8 @@ Doble clic en el riel de un slider lo devuelve a su valor de fábrica. «Sorpré
 (pestaña de la escena) varía sus ajustes al azar; `Ctrl+Z` lo deshace. Las escenas
 propias guardan una miniatura (`user/<id>.png`) que viaja al exportarlas.
 
-El **menú rápido** cambia de escena, modo aleatorio, fuente de audio y ventana sin
-abrir el panel; cada grupo dice a la derecha lo que tiene elegido. «Todos los
+El **menú rápido** cambia de escena, modo aleatorio, fuente de audio y «Siempre visible»
+sin abrir el panel; cada grupo dice a la derecha lo que tiene elegido. «Todos los
 ajustes…» abre el panel, igual que la **píldora de ajustes** del borde derecho. El
 panel separa lo que guarda cada **Escena** de lo que es de la **App**, y en «Mis
 presets» y «Galería» cada preset tiene su menú `⋯` (también con clic derecho) para
@@ -169,13 +205,8 @@ inactividad; aparecen al mover el mouse.
 
 - **Ventana (predeterminado)**: ventana normal, decorada, redimensionable y sin
   “siempre encima” por defecto.
-- **Seguir a Spotify**: coloca la ventana junto a Spotify (a la derecha si cabe; si no,
-  a la izquierda) y la sigue al moverlo o redimensionarlo.
 - **Pantalla completa**: F11. `Esc` sale y devuelve la ventana a
   su geometría anterior.
-- **Modos sin bordes** (menú rápido › Ventana, o App › Ventana en el panel), para casos especiales:
-  - **Acoplar sin bordes**: tira sin bordes pegada a Spotify.
-  - **Overlay translúcido**: cubre la ventana de Spotify y permite click-through.
 
 ## Configuración
 
@@ -185,6 +216,9 @@ Se guarda en:
 %APPDATA%\veeet\config.toml
 ```
 
+En Mac, en `~/Library/Application Support/veeet`; en Linux, en `~/.config/veeet` (o en
+`XDG_CONFIG_HOME`).
+
 Si no existe y hay una config de cuando la app se llamaba Aurora Wave
 (`%APPDATA%\aurora-wave\config.toml`), se lee esa y se guarda en la ruta nueva.
 
@@ -193,19 +227,11 @@ global (ventana, fuente de audio y atajos) y el preset activo. Los ajustes visua
 van en cada preset (ver [Presets](#presets)):
 
 ```toml
-mode = "windowed"        # windowed | fullscreen | docked | overlay
+mode = "windowed"        # windowed | fullscreen
 active_preset = "builtin-wavy_form3"
 
 [window]
-dock_width = 420.0
-dock_gap = 0.0
-dock_side = "auto"
 always_on_top = false
-overlay_click_through = true
-hide_when_spotify_minimized = true
-overlay_opacity = 0.55
-target_process = "Spotify.exe"
-follow_spotify = false
 windowed_width = 1100.0
 windowed_height = 650.0
 windowed_x = 0.0
@@ -219,7 +245,6 @@ mode = "auto"              # auto | app | device  ("process" de configs viejas =
 [hotkeys]
 toggle_visible = "ctrl+alt+v"
 cycle_mode = "ctrl+alt+shift+m"
-toggle_click_through = "ctrl+alt+t"
 toggle_debug = "ctrl+alt+d"
 toggle_menu = "ctrl+alt+p"
 quit = "ctrl+alt+q"
@@ -817,15 +842,6 @@ Limitaciones:
 - El audio en modo exclusivo no se puede capturar.
 - El visualizador no controla los reproductores: solo escucha.
 
-## Sobre la transparencia del overlay avanzado
-
-Windows no está entregando el canal alfa del swapchain de wgpu en esta configuración;
-por eso el overlay avanzado no usa transparencia por píxel. En su lugar se aplica
-`WS_EX_LAYERED` con una opacidad uniforme (`overlay_opacity`). El resultado es un
-cristal negro translúcido: Spotify se ve atenuado detrás de la onda, el click-through
-funciona y el glow se mantiene. La transparencia real por píxel queda como trabajo
-futuro (DirectComposition o un backend de composición dedicado).
-
 ## Herramientas de desarrollo
 
 ```powershell
@@ -849,7 +865,6 @@ Variables de entorno útiles:
 - `VEEET_AUDIO_PROCESS=chrome.exe` captura el audio de Chrome (útil para probar
   archivos de audio).
 - `VEEET_MODE=fullscreen` arranca en pantalla completa.
-- `VEEET_TARGET=notepad.exe` usa otra ventana como referencia de acople.
 
 El prefijo anterior `AURORA_` sigue funcionando.
 
@@ -898,7 +913,7 @@ src/
     copy.wgsl         mezcla aditiva del bloom
     final.wgsl        Grid Tile, exposición y salida
   platform/
-    mod.rs            ventanas Win32, docking, estilos y DWM
+    mod.rs            foco, Esc, siempre visible, barra de título (Win32 y DWM) y procesos
   hotkeys.rs
   main.rs
 assets/

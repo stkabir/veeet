@@ -3,7 +3,7 @@
 //! Cada preset guarda una copia completa de [`VisualCfg`]: no hay ajustes
 //! visuales compartidos, así cambiar uno nunca toca a los demás.
 //!
-//! En disco (`%APPDATA%\veeet\presets`):
+//! En disco (`presets` dentro de [`data_dir`]; en Windows, `%APPDATA%\veeet`):
 //! - `builtin\<motor>.toml`: un preset de fábrica editado. Si no existe, el
 //!   preset usa los valores de fábrica.
 //! - `user\<id>.toml`: los presets creados por el usuario.
@@ -17,6 +17,7 @@
 //! Los presets son solo datos: todo lo que se lee de disco pasa por
 //! [`Preset::sanitize`], que limita textos y valores.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -140,15 +141,30 @@ fn builtin_preset(engine: VisualPreset, params: VisualCfg) -> Preset {
     }
 }
 
-/// Carpeta de datos de Veeet (`%APPDATA%\veeet`).
+/// Carpeta de datos de Veeet: `%APPDATA%\veeet` en Windows,
+/// `~/Library/Application Support/veeet` en Mac y `~/.config/veeet` (o la de
+/// `XDG_CONFIG_HOME`) en Linux.
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("veeet")
+    app_data_home(|name| std::env::var_os(name)).unwrap_or_else(|| PathBuf::from(".")).join("veeet")
 }
 
-/// Carpeta de los presets (`%APPDATA%\veeet\presets`).
+/// Carpeta donde cada sistema guarda los datos de las apps.
+fn app_data_home(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    if cfg!(windows) {
+        return var("APPDATA").map(PathBuf::from);
+    }
+    let home = || var("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        return Some(home()?.join("Library/Application Support"));
+    }
+    // La especificación XDG manda ignorar las rutas relativas.
+    var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| Some(home()?.join(".config")))
+}
+
+/// Carpeta de los presets.
 pub fn presets_dir() -> PathBuf {
     data_dir().join("presets")
 }
@@ -929,6 +945,29 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("veeet-test-{name}-{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn los_datos_van_a_la_carpeta_de_cada_sistema() {
+        let root = if cfg!(windows) { "C:\\datos" } else { "/casa" };
+        let vars = |name: &str| match name {
+            "APPDATA" | "HOME" => Some(OsString::from(root)),
+            "XDG_CONFIG_HOME" => Some(OsString::from("relativa")),
+            _ => None,
+        };
+        let want = if cfg!(windows) {
+            PathBuf::from(root)
+        } else if cfg!(target_os = "macos") {
+            Path::new(root).join("Library/Application Support")
+        } else {
+            Path::new(root).join(".config")
+        };
+        assert_eq!(app_data_home(vars), Some(want));
+        assert_eq!(app_data_home(|_| None), None);
+        if cfg!(target_os = "linux") {
+            let xdg = |name: &str| (name == "XDG_CONFIG_HOME").then(|| OsString::from("/otra"));
+            assert_eq!(app_data_home(xdg), Some(PathBuf::from("/otra")));
+        }
     }
 
     #[test]

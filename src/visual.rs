@@ -1210,10 +1210,6 @@ pub mod range {
     pub const SATURATION: F = 0.0..=2.0;
     pub const CONTRAST: F = 0.25..=2.0;
     pub const SCENE_SCALE: F = 0.25..=3.0;
-    // Ventana
-    pub const DOCK_WIDTH: F = 160.0..=4000.0;
-    pub const DOCK_GAP: F = 0.0..=400.0;
-    pub const OVERLAY_OPACITY: F = 0.15..=1.0;
     pub const OFFSET: F = -0.5..=0.5;
     pub const COLOR_CYCLE: F = 0.0..=4.0;
     pub const TRAIL: F = 0.5..=0.995;

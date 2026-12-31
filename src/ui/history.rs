@@ -25,11 +25,8 @@ pub struct Snapshot {
     visual: VisualCfg,
     audio: AudioCfg,
     shuffle: ShuffleCfg,
-    follow_spotify: bool,
     always_on_top: bool,
     ui_auto_hide: bool,
-    overlay_opacity: f32,
-    overlay_click_through: bool,
     check_updates: bool,
 }
 
@@ -41,11 +38,8 @@ impl Snapshot {
             visual: config.visual.clone(),
             audio: config.audio.clone(),
             shuffle: config.shuffle.clone(),
-            follow_spotify: w.follow_spotify,
             always_on_top: w.always_on_top,
             ui_auto_hide: w.ui_auto_hide,
-            overlay_opacity: w.overlay_opacity,
-            overlay_click_through: w.overlay_click_through,
             check_updates: config.update.check_on_start,
         }
     }
@@ -57,11 +51,8 @@ impl Snapshot {
             && self.visual == config.visual
             && self.audio == config.audio
             && self.shuffle == config.shuffle
-            && self.follow_spotify == w.follow_spotify
             && self.always_on_top == w.always_on_top
             && self.ui_auto_hide == w.ui_auto_hide
-            && self.overlay_opacity == w.overlay_opacity
-            && self.overlay_click_through == w.overlay_click_through
             && self.check_updates == config.update.check_on_start
     }
 
@@ -71,11 +62,8 @@ impl Snapshot {
         config.audio = self.audio;
         config.shuffle = self.shuffle;
         let w = &mut config.window;
-        w.follow_spotify = self.follow_spotify;
         w.always_on_top = self.always_on_top;
         w.ui_auto_hide = self.ui_auto_hide;
-        w.overlay_opacity = self.overlay_opacity;
-        w.overlay_click_through = self.overlay_click_through;
         config.update.check_on_start = self.check_updates;
     }
 }
@@ -182,11 +170,8 @@ pub fn reset_tab(config: &mut Config, tab: MenuTab, saved: &VisualCfg, to: Reset
         MenuTab::Window => {
             let dw = WindowCfg::default();
             let w = &mut config.window;
-            w.follow_spotify = dw.follow_spotify;
             w.always_on_top = dw.always_on_top;
             w.ui_auto_hide = dw.ui_auto_hide;
-            w.overlay_opacity = dw.overlay_opacity;
-            w.overlay_click_through = dw.overlay_click_through;
             config.update.check_on_start = UpdateCfg::default().check_on_start;
         }
         MenuTab::Audio => {

@@ -1,11 +1,11 @@
 [package]
 name = "veeet"
-version = "0.9.6"
+version = "0.9.7"
 authors = ["Stay True <https://staytruemx.com>"]
 homepage = "https://veeet.staytruemx.com"
 edition = "2024"
 rust-version = "1.95"
-description = "Visualizador de audio reactivo para Spotify en Windows"
+description = "Visualizador de audio reactivo"
 license = "GPL-3.0-or-later"
 
 [dependencies]
@@ -25,9 +25,12 @@ serde = { version = "1", features = ["derive"] }
 sha2 = { version = "0.10", optional = true }
 ed25519-dalek = { version = "2", optional = true }
 png = "0.18"
-sysinfo = { version = "0.40", optional = true }
 toml = "1.2"
 ureq = { version = "3", features = ["json"], optional = true }
+
+# La captura de audio y los detalles de la ventana son propios de cada sistema.
+[target.'cfg(windows)'.dependencies]
+sysinfo = { version = "0.40", optional = true }
 wasapi = { version = "0.27", optional = true }
 windows = { version = "0.62", optional = true, features = [
     "Win32_Foundation",
@@ -44,6 +47,13 @@ windows = { version = "0.62", optional = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+cpal = { version = "0.18", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# El monitor de la salida solo existe en PulseAudio, que PipeWire también atiende.
+cpal = { version = "0.18", default-features = false, features = ["pulseaudio"], optional = true }
+
 [dev-dependencies]
 # Test del render sin ventana.
 pollster = "1"
@@ -55,6 +65,7 @@ default = ["editor"]
 # La app de Veeet. Sin él queda solo el núcleo (análisis, render y presets)
 # para usarlo como biblioteca: `default-features = false`.
 editor = [
+    "dep:cpal",
     "dep:ed25519-dalek",
     "dep:env_logger",
     "dep:global-hotkey",
@@ -79,6 +90,23 @@ required-features = ["editor"]
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[package.metadata.deb]
+name = "veeet"
+maintainer = "Stay True <https://staytruemx.com>"
+copyright = "Stay True"
+license-file = ["LICENSE", "0"]
+extended-description = "Dibuja en tiempo real lo que suena en el equipo."
+section = "sound"
+priority = "optional"
+# `$auto` solo ve lo enlazado; winit y wgpu abren lo demás al arrancar.
+depends = "$auto, libegl1, libgl1, libvulkan1, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libxrandr2, xdg-utils"
+recommends = "mesa-vulkan-drivers, pipewire-pulse | pulseaudio, xdg-desktop-portal"
+assets = [
+    ["target/release/veeet", "usr/bin/", "755"],
+    ["packaging/linux/veeet.desktop", "usr/share/applications/", "644"],
+    ["assets/logo/app-icon-256.png", "usr/share/icons/hicolor/256x256/apps/veeet.png", "644"],
+]
 
 [profile.release]
 lto = "thin"

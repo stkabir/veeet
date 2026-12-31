@@ -1,7 +1,15 @@
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use wasapi::{DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat, initialize_mta};
 
+#[cfg(not(windows))]
+fn main() {
+    println!("Solo para Windows: usa WASAPI.");
+}
+
+#[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = initialize_mta();
     let enumerator = DeviceEnumerator::new()?;

@@ -20,14 +20,14 @@ use super::widgets::{
     paint_glyph, seg_button, segments, slider, slider_fmt, slider_row, slider_u32, slider_u32_row,
     toggle, toggle_row,
 };
-use super::{MenuAction, MenuTab, ResetTo, TabGroup};
-use crate::audio::AudioApp;
+use super::{MenuAction, MenuTab, ResetTo, TabGroup, key_text};
+use crate::audio::{AudioApp, PER_APP};
 use crate::config::{
-    CaptureMode, ColorMode, Config, VisualCfg, VisualPreset, WindowMode, range as r, shuffle_range,
+    CaptureMode, ColorMode, Config, VisualCfg, VisualPreset, range as r, shuffle_range,
 };
 use crate::picture::ImageData;
 use crate::preset::{Entry, Origin, PresetStore, SceneState};
-use crate::update::{CURRENT_VERSION, UpdateState};
+use crate::update::{CURRENT_VERSION, SELF_UPDATES, UpdateState};
 use crate::visual::SceneGroup;
 
 /// Panel derecho: angosto, para que el visualizador siga siendo lo principal.
@@ -487,7 +487,8 @@ fn draw_body(
                             });
                         } else if ghost_button(ui, "Restablecer")
                             .on_hover_text(format!(
-                                "Vuelve «{tab_name}» a fábrica. Ctrl+Z lo deshace."
+                                "Vuelve «{tab_name}» a fábrica. {} lo deshace.",
+                                key_text("Ctrl+Z")
                             ))
                             .clicked()
                         {
@@ -1090,7 +1091,9 @@ fn scene_zone(
                 } else if ui
                     .add_enabled_ui(edited, |ui| accent_button(ui, "Guardar", BRAND_VIOLET))
                     .inner
-                    .on_hover_text("Estos ajustes pasan a ser tu versión guardada (Ctrl+S)")
+                    .on_hover_text(key_text(
+                        "Estos ajustes pasan a ser tu versión guardada (Ctrl+S)",
+                    ))
                     .on_disabled_hover_text("Sin cambios que guardar")
                     .clicked()
                 {
@@ -1124,7 +1127,7 @@ fn scene_zone(
                 ui,
                 edited,
                 Glyph::Revert,
-                "Descartar cambios: vuelve a lo guardado (Ctrl+Z lo deshace)",
+                &key_text("Descartar cambios: vuelve a lo guardado (Ctrl+Z lo deshace)"),
                 "Sin cambios que descartar",
             ) {
                 actions.push(MenuAction::DiscardScene);
@@ -1133,7 +1136,7 @@ fn scene_zone(
                 ui,
                 editable,
                 Glyph::Dice,
-                "Sorpréndeme: varía la escena al azar (Ctrl+Z lo deshace)",
+                &key_text("Sorpréndeme: varía la escena al azar (Ctrl+Z lo deshace)"),
                 "Preset de solo lectura",
             ) {
                 let seed = ui.input(|i| i.time).to_bits();
@@ -1145,11 +1148,22 @@ fn scene_zone(
                 sep.y_range().shrink(9.0),
                 Stroke::new(1.0, hairline(EDGE_HOVER)),
             );
-            if tool(ui, status.can_undo, Glyph::Undo, "Deshacer (Ctrl+Z)", "Nada que deshacer") {
+            if tool(
+                ui,
+                status.can_undo,
+                Glyph::Undo,
+                &key_text("Deshacer (Ctrl+Z)"),
+                "Nada que deshacer",
+            ) {
                 actions.push(MenuAction::Undo);
             }
-            if tool(ui, status.can_redo, Glyph::Redo, "Rehacer (Ctrl+Shift+Z)", "Nada que rehacer")
-            {
+            if tool(
+                ui,
+                status.can_redo,
+                Glyph::Redo,
+                &key_text("Rehacer (Ctrl+Shift+Z)"),
+                "Nada que rehacer",
+            ) {
                 actions.push(MenuAction::Redo);
             }
         },
@@ -1204,7 +1218,7 @@ fn reset_menu(
             let clicked = ui
                 .add_enabled_ui(enabled, |ui| menu::detailed(ui, title, sub))
                 .inner
-                .on_hover_text("Ctrl+Z lo deshace")
+                .on_hover_text(key_text("Ctrl+Z lo deshace"))
                 .clicked();
             if clicked {
                 actions.push(action);
@@ -1565,19 +1579,22 @@ fn tab_window(ui: &mut Ui, cx: &mut TabCtx<'_>) {
             let a = cx.accent;
             let w = &mut cx.config.window;
             group_label(ui, "COMPORTAMIENTO");
-            if toggle(ui, &mut w.follow_spotify, "Seguir a Spotify", a).changed() {
-                cx.actions.push(MenuAction::FollowChanged);
-            }
             if toggle(ui, &mut w.always_on_top, "Siempre visible", a).changed() {
                 cx.actions.push(MenuAction::TopmostChanged);
             }
             toggle(ui, &mut w.ui_auto_hide, "Ocultar controles en pantalla completa", a);
             ui.add_space(8.0);
             group_label(ui, "ACTUALIZACIONES");
-            toggle(ui, &mut cx.config.update.check_on_start, "Buscar al abrir", a);
+            if SELF_UPDATES {
+                toggle(ui, &mut cx.config.update.check_on_start, "Buscar al abrir", a);
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 let (text, button) = match cx.update {
+                    _ if !SELF_UPDATES => (
+                        format!("Veeet {CURRENT_VERSION}"),
+                        Some(("Ver versiones".to_string(), MenuAction::CheckUpdate)),
+                    ),
                     UpdateState::Checking => ("Buscando…".to_string(), None),
                     UpdateState::Downloading => ("Descargando…".to_string(), None),
                     UpdateState::Available(r) => (
@@ -1610,26 +1627,6 @@ fn tab_window(ui: &mut Ui, cx: &mut TabCtx<'_>) {
             });
         },
         |ui, cx| {
-            let a = cx.accent;
-            group_label(ui, "MODOS SIN BORDES");
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                let mode = cx.config.mode;
-                let mut mode_button = |ui: &mut Ui, label: &str, target: WindowMode| {
-                    let response = seg_button(ui, label, mode == target, a);
-                    if response.clicked() && mode != target {
-                        cx.actions.push(MenuAction::SetMode(target));
-                    }
-                };
-                mode_button(ui, "Ventana", WindowMode::Windowed);
-                mode_button(ui, "Acoplar", WindowMode::Docked);
-                mode_button(ui, "Flotante", WindowMode::Overlay);
-            });
-            ui.add_space(8.0);
-            let w = &mut cx.config.window;
-            slider(ui, "opacidad flotante", &mut w.overlay_opacity, r::OVERLAY_OPACITY, a);
-            toggle(ui, &mut w.overlay_click_through, "Ignorar clics en modo flotante", a);
-            ui.add_space(10.0);
             group_label(ui, "ACERCA DE");
             about(ui, cx.actions);
         },
@@ -1637,6 +1634,22 @@ fn tab_window(ui: &mut Ui, cx: &mut TabCtx<'_>) {
 }
 
 fn tab_audio(ui: &mut Ui, cx: &mut TabCtx<'_>) {
+    if !PER_APP {
+        stack(
+            ui,
+            cx,
+            |ui, cx| {
+                group_label(ui, "FUENTE");
+                ui.label("Todo lo que suena en el equipo");
+                ui.add_space(4.0);
+                ui.add(Label::new(RichText::new(cx.audio).font(mono(10.0)).color(INK_SOFT)).wrap());
+            },
+            |ui, _cx| {
+                hint(ui, "La reacción al audio de cada escena está en Escena · Reacción.");
+            },
+        );
+        return;
+    }
     stack(
         ui,
         cx,

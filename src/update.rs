@@ -35,6 +35,11 @@ pub const WAIT_PID_ARG: &str = "--wait-pid";
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Veeet solo se reemplaza a sí mismo en Windows. En Mac y Linux cada quien
+/// baja el instalador nuevo de [`RELEASES_URL`].
+pub const SELF_UPDATES: bool = cfg!(windows);
+pub const RELEASES_URL: &str = "https://github.com/stkabir/veeet/releases";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
     pub version: String,
@@ -154,6 +159,9 @@ impl Updater {
 
 /// Borra restos de una actualización anterior. Llamar al arrancar.
 pub fn cleanup_old() {
+    if !SELF_UPDATES {
+        return;
+    }
     if let Some(dir) = exe_dir() {
         let _ = std::fs::remove_file(dir.join(OLD_NAME));
         let _ = std::fs::remove_file(dir.join(NEW_NAME));
@@ -174,6 +182,10 @@ pub fn wait_for_previous() {
     }
 }
 
+#[cfg(not(windows))]
+fn wait_for_pid(_pid: u32) {}
+
+#[cfg(windows)]
 fn wait_for_pid(pid: u32) {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{

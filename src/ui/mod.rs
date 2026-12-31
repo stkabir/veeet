@@ -18,7 +18,15 @@ pub mod thumbs;
 pub mod titlebar;
 mod widgets;
 
+use std::borrow::Cow;
+
 use crate::config::{VisualPreset, WindowMode};
+
+/// Un texto con atajos de la ventana (`Ctrl+Z`), como se leen en este sistema.
+/// Los globales (`Ctrl+Alt+P`) son iguales en todos: no pasan por aquí.
+fn key_text(text: &str) -> Cow<'_, str> {
+    if cfg!(target_os = "macos") { text.replace("Ctrl+", "Cmd+").into() } else { text.into() }
+}
 
 /// Pestañas del cajón de ajustes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -102,7 +110,7 @@ impl MenuTab {
             Self::Library => "Crear, duplicar, renombrar y exportar presets",
             Self::Market => "Presets importados de otras personas",
             Self::Shuffle => "Cambiar de escena solo, cada cuánto y entre cuáles",
-            Self::Window => "Siempre visible, Spotify, modos sin bordes, actualizaciones",
+            Self::Window => "Siempre visible, controles y actualizaciones",
             Self::Audio => "De qué app o del sistema se escucha el audio",
         }
     }
@@ -145,8 +153,6 @@ pub enum MenuAction {
     /// Rehacer lo último deshecho.
     Redo,
     SetMode(WindowMode),
-    /// Cambió "seguir a Spotify": hay que recolocar la ventana.
-    FollowChanged,
     /// Cambió "siempre visible": hay que reaplicar el z-order.
     TopmostChanged,
     /// Activar el preset con este id.

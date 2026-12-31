@@ -12,6 +12,7 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/logo/app-icon.ico");
         res.set("ProductName", "Veeet");
+        res.set("FileDescription", "Visualizador de audio reactivo para Spotify en Windows");
         res.set("CompanyName", "Stay True");
         res.set("LegalCopyright", "Hecho por Stay True · staytruemx.com");
         if let Err(err) = res.compile() {

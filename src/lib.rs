@@ -1,18 +1,18 @@
-//! Veeet: visualizador de audio reactivo para Windows.
+//! Veeet: visualizador de audio reactivo para Windows, Mac y Linux.
 //!
 //! Los módulos viven aquí (lib) y el binario (`main.rs`) solo arma la ventana.
 //! Así otros proyectos pueden consumir este crate como dependencia: por
 //! ejemplo Rust'n'Roll usa `veeet::viz` para alimentar el analizador y pintar
 //! los presets sobre wgpu.
 
-// Núcleo: lo que pinta escenas. Sin dependencias de Windows.
+// Núcleo: lo que pinta escenas. Sin nada propio de un sistema.
 pub mod audio;
 pub mod picture;
 pub mod preset;
 pub mod render;
 pub mod visual;
 
-// Editor: la app de Veeet (ventana, captura WASAPI, menú, actualizaciones).
+// Editor: la app de Veeet (ventana, captura de audio, menú, actualizaciones).
 #[cfg(feature = "editor")]
 pub mod app;
 #[cfg(feature = "editor")]

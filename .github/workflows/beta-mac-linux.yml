@@ -1,0 +1,197 @@
+# Compila los instaladores de Mac y Linux, los prueba y los deja como archivos descargables en
+# la ejecución. Con una etiqueta beta-1.2.3 (la versión de Cargo.toml) también crea un
+# prerelease, que no reemplaza a la versión de Windows ni aparece como la más reciente: el
+# actualizador de Windows no lo ve.
+name: Beta Mac y Linux
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [mac-linux]
+    tags: ["beta-[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beta-mac-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Compilar (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, name: mac }
+          - { os: ubuntu-24.04, name: linux }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      # La captura del audio del sistema existe desde esta versión.
+      MACOSX_DEPLOYMENT_TARGET: "14.6"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verificar que la etiqueta coincide con Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"(.*)".*/\1/')
+          if [ "beta-$version" != "$GITHUB_REF_NAME" ]; then
+            echo "La etiqueta $GITHUB_REF_NAME no coincide con Cargo.toml (beta-$version)" >&2
+            exit 1
+          fi
+
+      - name: Instalar bibliotecas de Linux
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libasound2-dev pulseaudio pulseaudio-utils
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: ${{ matrix.name == 'mac' && 'aarch64-apple-darwin,x86_64-apple-darwin' || 'x86_64-unknown-linux-gnu' }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Escuchar un tono con PulseAudio
+        if: matrix.name == 'linux'
+        run: |
+          socket="$RUNNER_TEMP/pulse.sock"
+          pulseaudio -n --daemonize=yes --exit-idle-time=-1 \
+            --load="module-native-protocol-unix socket=$socket auth-anonymous=1" \
+            --load="module-null-sink sink_name=prueba" \
+            --load="module-sine sink=prueba frequency=440"
+          export PULSE_SERVER="unix:$socket"
+          pactl list short sinks
+          cargo test --locked --lib escucha_lo_que_suena -- --ignored
+
+      - name: Compilar para Mac
+        if: matrix.name == 'mac'
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+
+      - name: Empaquetar para Mac
+        if: matrix.name == 'mac'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash scripts/package-mac.sh veeet Veeet dist/Veeet-mac.dmg
+
+      - name: Abrir la app de Mac
+        if: matrix.name == 'mac'
+        run: bash scripts/smoke-mac.sh dist/Veeet-mac.dmg captura-mac.png
+
+      - name: Compilar y empaquetar para Linux
+        if: matrix.name == 'linux'
+        run: |
+          cargo build --release --locked
+          cargo install cargo-deb --version 3.8.0 --locked
+          bash scripts/package-linux.sh veeet dist/Veeet-linux
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: instaladores-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.name == 'mac'
+        with:
+          name: captura-mac
+          path: captura-mac.png
+          if-no-files-found: ignore
+
+  # En un equipo limpio, sin las bibliotecas de desarrollo: así se nota si falta alguna
+  # dependencia.
+  open-linux:
+    name: Abrir en Linux (${{ matrix.package }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [deb, AppImage]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: instaladores-linux
+          path: dist
+
+      - name: Instalar la pantalla virtual
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xdotool imagemagick dbus-x11 mesa-vulkan-drivers
+
+      # Con audio sintético, para que la captura muestre una escena en movimiento.
+      - name: Abrir el .deb instalado
+        if: matrix.package == 'deb'
+        run: |
+          sudo apt-get install -y ./dist/Veeet-linux.deb
+          bash scripts/smoke-linux.sh captura.png Veeet veeet --fake
+
+      # Lo que el .deb declara y un escritorio común ya trae.
+      - name: Abrir el AppImage
+        if: matrix.package == 'AppImage'
+        run: |
+          sudo apt-get install -y libasound2t64 libegl1 libgl1 libvulkan1 libxkbcommon-x11-0 \
+            libx11-xcb1 libxcursor1 libxi6 libxrandr2
+          chmod +x dist/Veeet-linux.AppImage
+          bash scripts/smoke-linux.sh captura.png Veeet dist/Veeet-linux.AppImage --fake
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: captura-linux-${{ matrix.package }}
+          path: captura.png
+          if-no-files-found: ignore
+
+  release:
+    name: Publicar beta
+    if: github.ref_type == 'tag'
+    needs: [build, open-linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: instaladores-*
+          merge-multiple: true
+          path: dist
+
+      - name: Crear el prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat > notes.md <<'NOTES'
+          Versión de prueba para Mac (macOS 14.6 o posterior) y Linux (Ubuntu 24.04, Debian 13 o posterior, de 64 bits).
+
+          **Mac:** arrastra Veeet a Aplicaciones. La primera vez, macOS lo bloquea porque aún no está firmado por Apple: ábrelo, cierra el aviso y ve a Ajustes del Sistema, Privacidad y seguridad, "Abrir de todos modos". Cuando pida permiso para grabar el audio del sistema, acéptalo: sin él la escena no reacciona.
+
+          **Linux:** instala el .deb con `sudo apt install ./Veeet-linux.deb`, o da permiso de ejecución al AppImage y ábrelo. Necesita PulseAudio o PipeWire.
+
+          Escucha todo lo que suena, sin elegir una app, y no se actualiza solo: las versiones nuevas se publican aquí.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --prerelease --latest=false \
+            --title "Veeet ${GITHUB_REF_NAME#beta-} beta para Mac y Linux" --notes-file notes.md

@@ -11,7 +11,7 @@ Hay tres niveles de presencia:
    junto con el cursor en pantalla completa.
 2. **Menú rápido** (`src/ui/quick.rs`): sale con clic derecho sobre la escena o con
    el botón ⋯ de la barra de título. Tiene lo que más se cambia: escena, aleatorio,
-   audio, ventana, guardar y pantalla completa.
+   audio, «Siempre visible», guardar y pantalla completa.
 3. **Panel** (`src/ui/dock.rs`): 300 px a la derecha, de arriba abajo. Arriba la
    escena activa; debajo, un control de dos opciones, **Escena** y **App**, separa lo
    que guarda cada escena de lo que es igual en todas; luego las secciones como chips.

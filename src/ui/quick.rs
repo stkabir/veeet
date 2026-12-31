@@ -3,11 +3,11 @@
 
 use eframe::egui::{Popup, Ui};
 
-use super::MenuAction;
 use super::menu::{self, Lead};
 use super::widgets::Glyph;
-use crate::audio::AudioApp;
+use super::{MenuAction, key_text};
 use crate::audio::sessions::display_exe;
+use crate::audio::{AudioApp, PER_APP};
 use crate::config::{CaptureMode, Config, WindowMode};
 use crate::preset::{Entry, Origin, PresetStore};
 use crate::visual::{SceneGroup, VisualPreset};
@@ -22,15 +22,6 @@ fn interval_label(secs: f32) -> String {
         format!("{:.0} min", secs / 60.0)
     } else {
         format!("{secs:.0} s")
-    }
-}
-
-fn mode_label(mode: WindowMode) -> &'static str {
-    match mode {
-        WindowMode::Windowed => "Ventana",
-        WindowMode::Fullscreen => "Pantalla completa",
-        WindowMode::Docked => "Acoplada",
-        WindowMode::Overlay => "Flotante",
     }
 }
 
@@ -65,21 +56,24 @@ pub fn show(
         menu::group(ui, Lead::Glyph(Glyph::Dice), "Aleatorio", &value, shuffling, |ui| {
             shuffle(ui, config, &mut actions);
         });
-        let source = match config.audio.mode {
-            CaptureMode::Auto => "Automático".to_string(),
-            CaptureMode::Device => "Todo el sistema".to_string(),
-            CaptureMode::App => display_exe(&config.audio.process),
-        };
-        menu::group(ui, Lead::Glyph(Glyph::Wave), "Audio", &source, false, |ui| {
-            audio(ui, config, apps);
-        });
-        let mode = mode_label(config.mode);
-        menu::group(ui, Lead::Glyph(Glyph::Maximize), "Ventana", mode, false, |ui| {
-            window(ui, config, &mut actions);
-        });
+        // Sin apps que elegir, el grupo tendría una sola opción.
+        if PER_APP {
+            let source = match config.audio.mode {
+                CaptureMode::Auto => "Automático".to_string(),
+                CaptureMode::Device => "Todo el sistema".to_string(),
+                CaptureMode::App => display_exe(&config.audio.process),
+            };
+            menu::group(ui, Lead::Glyph(Glyph::Wave), "Audio", &source, false, |ui| {
+                audio(ui, config, apps);
+            });
+        }
+        let on_top = &mut config.window.always_on_top;
+        if menu::toggle(ui, Lead::Glyph(Glyph::Maximize), "Siempre visible", on_top) {
+            actions.push(MenuAction::TopmostChanged);
+        }
         menu::line(ui);
         ui.add_enabled_ui(active.params_editable() && active.has_draft(), |ui| {
-            if menu::action(ui, Lead::Glyph(Glyph::Save), "Guardar escena", "Ctrl+S") {
+            if menu::action(ui, Lead::Glyph(Glyph::Save), "Guardar escena", &key_text("Ctrl+S")) {
                 actions.push(MenuAction::SaveScene);
                 ui.close();
             }
@@ -197,24 +191,6 @@ fn audio(ui: &mut Ui, config: &mut Config, apps: &[AudioApp]) {
             a.mode = CaptureMode::App;
             a.process = app.exe.clone();
         }
-    }
-}
-
-fn window(ui: &mut Ui, config: &mut Config, actions: &mut Vec<MenuAction>) {
-    for (mode, label) in [
-        (WindowMode::Windowed, "Ventana"),
-        (WindowMode::Docked, "Acoplar a Spotify"),
-        (WindowMode::Overlay, "Flotante sobre Spotify"),
-    ] {
-        let selected = config.mode == mode;
-        if menu::choice(ui, Lead::None, label, selected) && !selected {
-            actions.push(MenuAction::SetMode(mode));
-            ui.close();
-        }
-    }
-    menu::line(ui);
-    if menu::toggle(ui, Lead::None, "Siempre visible", &mut config.window.always_on_top) {
-        actions.push(MenuAction::TopmostChanged);
     }
 }
 

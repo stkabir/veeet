@@ -51,6 +51,11 @@ fn main() -> eframe::Result {
         viewport = viewport.with_position([x, y]);
     }
 
+    // El nombre del `.desktop`: así el escritorio reconoce la ventana.
+    #[cfg(target_os = "linux")]
+    {
+        viewport = viewport.with_app_id("veeet");
+    }
     match eframe::icon_data::from_png_bytes(APP_ICON_PNG) {
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(err) => log::warn!("no se pudo cargar el icono de la ventana: {err}"),

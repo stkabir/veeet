@@ -40,12 +40,9 @@ pub fn describe(label: &str) -> Option<&'static str> {
         "fundido" => "Duración del fundido a negro entre escenas.",
         "Todas, también las que crees después" => "Incluye toda escena nueva automáticamente.",
         // Ventana
-        "Seguir a Spotify" => "Pega la ventana junto a la de Spotify.",
         "Siempre visible" => "La ventana queda encima de las demás.",
         "Ocultar controles en pantalla completa" => "El dock se esconde si no mueves el mouse.",
         "Buscar al abrir" => "Busca una versión nueva cada vez que abres Veeet.",
-        "opacidad flotante" => "Transparencia de la ventana en modo flotante.",
-        "Ignorar clics en modo flotante" => "Los clics pasan a la ventana de abajo.",
         _ => return None,
     })
 }

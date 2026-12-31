@@ -3,7 +3,6 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use raw_window_handle::HasWindowHandle;
-use windows::Win32::Foundation::HWND;
 
 use crate::audio::{
     AnalysisFrame, AnalysisSettings, Analyzer, AudioApp, AudioEngine, CaptureState, FakeAudio,
@@ -12,18 +11,17 @@ use crate::audio::{
 use crate::config::{CaptureMode, Config, VisualPreset, WindowMode, env_var};
 use crate::hotkeys::{HotkeyAction, Hotkeys};
 use crate::picture::{self, ImageData};
-use crate::platform::{self, RectI, SpotifyWindow};
+use crate::platform;
 use crate::preset::{EXPORT_EXTENSION, ImportOutcome, PresetStore, builtin_id};
 use crate::render;
 use crate::shuffle::{self, Shuffle};
 use crate::ui::history::{self, History, Snapshot};
 use crate::ui::titlebar;
 use crate::ui::{MenuAction, MenuTab, dock, quick};
-use crate::update::{UpdateState, Updater};
+use crate::update::{RELEASES_URL, SELF_UPDATES, UpdateState, Updater};
 
 const TICK: Duration = Duration::from_millis(16);
 const PLACEMENT_INTERVAL: Duration = Duration::from_millis(250);
-const SPOTIFY_SEARCH_INTERVAL: Duration = Duration::from_secs(2);
 const UI_HIDE_DELAY: Duration = Duration::from_millis(2500);
 const MODE_TRANSITION_DELAY: Duration = Duration::from_millis(350);
 /// Tiempo que se muestra un aviso en el pie del cajón.
@@ -50,12 +48,8 @@ pub struct VeeetApp {
     scene_time: f32,
     /// Modo aleatorio (ver `config.shuffle`).
     shuffle: Shuffle,
-    hwnd: Option<HWND>,
-    spotify: Option<SpotifyWindow>,
-    last_spotify_search: Instant,
+    hwnd: Option<platform::Window>,
     last_placement_at: Instant,
-    last_applied: Option<(RectI, bool)>,
-    last_follow_pos: Option<(i32, i32)>,
     applied_mode: Option<WindowMode>,
     mode_changed_at: Instant,
     applied_cursor_hidden: Option<bool>,
@@ -65,7 +59,6 @@ pub struct VeeetApp {
     effective_visible: bool,
     force_placement: bool,
     user_visible: bool,
-    click_through: bool,
     debug: bool,
     show_menu: bool,
     /// El menú rápido estaba abierto: al cerrarse se guarda la config.
@@ -106,14 +99,9 @@ impl VeeetApp {
         if let Some(value) = env_var("PRESET") {
             apply_env_preset(&mut presets, &mut config, &value);
         }
-        log::info!(
-            "Objetivo de ventana: '{}' · proceso de audio: '{}' · modo: {}",
-            config.window.target_process,
-            config.audio.process,
-            config.mode.label()
-        );
+        log::info!("Proceso de audio: '{}' · modo: {}", config.audio.process, config.mode.label());
         let hwnd =
-            cc.window_handle().ok().and_then(|handle| platform::hwnd_from_raw(handle.as_raw()));
+            cc.window_handle().ok().and_then(|handle| platform::window_from_raw(handle.as_raw()));
 
         let audio = if fake_audio { None } else { Some(AudioEngine::start(config.audio.clone())) };
         let fake = if fake_audio {
@@ -122,9 +110,6 @@ impl VeeetApp {
         } else {
             None
         };
-
-        let click_through =
-            config.mode == WindowMode::Overlay && config.window.overlay_click_through;
 
         let mut fonts = egui::FontDefinitions::default();
         fonts.font_data.insert(
@@ -169,13 +154,8 @@ impl VeeetApp {
         let audio_key = (config.audio.mode, config.audio.process.clone());
         let now = Instant::now();
         Self {
-            click_through,
             hwnd,
-            spotify: None,
-            last_spotify_search: now - SPOTIFY_SEARCH_INTERVAL,
             last_placement_at: now - PLACEMENT_INTERVAL,
-            last_applied: None,
-            last_follow_pos: None,
             applied_mode: None,
             mode_changed_at: now - MODE_TRANSITION_DELAY,
             applied_cursor_hidden: None,
@@ -240,7 +220,7 @@ impl VeeetApp {
         self.poll_audio(dt, now);
 
         if self.config.mode == WindowMode::Fullscreen {
-            let down = self.hwnd.is_some_and(platform::escape_pressed);
+            let down = self.hwnd.is_some_and(|hwnd| platform::escape_pressed(hwnd, ctx));
             if down && !self.esc_down && !self.close_menu_step(ctx) {
                 self.set_mode(WindowMode::Windowed);
             }
@@ -345,6 +325,11 @@ impl VeeetApp {
             return;
         };
         let snapshot = engine.poll(16_384);
+        if matches!(snapshot.state, CaptureState::Mute)
+            && !matches!(self.audio_state, CaptureState::Mute)
+        {
+            self.set_notice("No llega sonido. Si hay música, mira el permiso en Ajustes › Audio");
+        }
         self.audio_state = snapshot.state;
         self.audio_apps = snapshot.apps;
         if !snapshot.samples.is_empty() {
@@ -432,17 +417,6 @@ impl VeeetApp {
                     let next = self.config.mode.next();
                     self.set_mode(next);
                 }
-                HotkeyAction::ToggleClickThrough => {
-                    if self.config.mode == WindowMode::Overlay {
-                        self.click_through = !self.click_through;
-                        self.config.window.overlay_click_through = self.click_through;
-                        log::info!(
-                            "Click-through {}",
-                            if self.click_through { "activado" } else { "desactivado" }
-                        );
-                        self.write_config();
-                    }
-                }
                 HotkeyAction::ToggleDebug => {
                     self.debug = !self.debug;
                 }
@@ -454,7 +428,7 @@ impl VeeetApp {
                     if self.show_menu
                         && let Some(hwnd) = self.hwnd
                     {
-                        platform::focus_window(hwnd);
+                        platform::focus_window(hwnd, ctx);
                     }
                 }
                 HotkeyAction::Quit => {
@@ -470,12 +444,8 @@ impl VeeetApp {
             return;
         }
         self.config.mode = mode;
-        self.click_through =
-            mode == WindowMode::Overlay && self.config.window.overlay_click_through;
         self.applied_mode = None;
         self.mode_changed_at = Instant::now();
-        self.last_applied = None;
-        self.last_follow_pos = None;
         self.applied_cursor_hidden = None;
         self.applied_dark_title = None;
         self.focused_fullscreen = false;
@@ -517,14 +487,6 @@ impl VeeetApp {
                     egui::WindowLevel::AlwaysOnTop,
                 ));
             }
-            WindowMode::Docked | WindowMode::Overlay => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-                    egui::WindowLevel::AlwaysOnTop,
-                ));
-            }
         }
     }
 
@@ -543,9 +505,9 @@ impl VeeetApp {
             self.hwnd = frame
                 .window_handle()
                 .ok()
-                .and_then(|handle| platform::hwnd_from_raw(handle.as_raw()));
+                .and_then(|handle| platform::window_from_raw(handle.as_raw()));
             if let Some(hwnd) = self.hwnd {
-                log::info!("HWND de la ventana: {:?}", hwnd.0);
+                log::info!("Ventana: {hwnd:?}");
             }
         }
         if self.hwnd.is_none() {
@@ -556,8 +518,6 @@ impl VeeetApp {
             self.apply_mode_commands(ctx);
             self.applied_mode = Some(self.config.mode);
             self.mode_changed_at = now;
-            self.last_applied = None;
-            self.last_follow_pos = None;
             self.force_placement = true;
         }
 
@@ -573,7 +533,7 @@ impl VeeetApp {
                 window.set_cursor_visible(!want_cursor_hidden);
             }
             if want_cursor_hidden && let Some(hwnd) = self.hwnd {
-                platform::focus_window(hwnd);
+                platform::focus_window(hwnd, ctx);
             }
             self.applied_cursor_hidden = Some(want_cursor_hidden);
         }
@@ -583,21 +543,11 @@ impl VeeetApp {
         };
 
         if self.config.mode == WindowMode::Fullscreen && !self.focused_fullscreen {
-            platform::focus_window(hwnd);
+            platform::focus_window(hwnd, ctx);
             self.focused_fullscreen = true;
         } else if self.config.mode != WindowMode::Fullscreen {
             self.focused_fullscreen = false;
         }
-
-        let overlay_active = self.config.mode == WindowMode::Overlay && self.user_visible;
-        let effective_click_through =
-            self.click_through && overlay_active && !self.debug && !self.show_menu;
-        platform::apply_window_styles(
-            hwnd,
-            overlay_active,
-            self.config.window.overlay_opacity,
-            effective_click_through,
-        );
 
         let dark_title = self.config.mode == WindowMode::Windowed;
         if self.applied_dark_title != Some(dark_title) {
@@ -606,13 +556,9 @@ impl VeeetApp {
         }
 
         if self.config.mode != WindowMode::Fullscreen {
-            let want_topmost = match self.config.mode {
-                WindowMode::Windowed => self.config.window.always_on_top,
-                WindowMode::Docked | WindowMode::Overlay => true,
-                WindowMode::Fullscreen => false,
-            };
+            let want_topmost = self.config.window.always_on_top;
             if self.applied_topmost != Some(want_topmost) {
-                platform::set_topmost(hwnd, want_topmost);
+                platform::set_topmost(hwnd, ctx, want_topmost);
                 self.applied_topmost = Some(want_topmost);
             }
         } else {
@@ -628,51 +574,10 @@ impl VeeetApp {
         }
         self.last_placement_at = now;
 
-        // Buscar la ventana de Spotify enumera procesos: solo cuando algún
-        // modo la necesita.
-        let needs_spotify = match self.config.mode {
-            WindowMode::Windowed => self.config.window.follow_spotify,
-            WindowMode::Fullscreen => false,
-            WindowMode::Docked | WindowMode::Overlay => true,
-        };
-        if needs_spotify {
-            self.refresh_spotify(now);
-        } else {
-            self.spotify = None;
+        if self.config.mode == WindowMode::Windowed {
+            self.capture_windowed_geometry(ctx, frame);
         }
-
-        match self.config.mode {
-            WindowMode::Windowed => {
-                self.capture_windowed_geometry(ctx, frame);
-                self.set_window_visible(ctx, self.user_visible);
-                if self.config.window.follow_spotify {
-                    if let Some(spotify) = self.spotify.clone()
-                        && !spotify.minimized
-                    {
-                        self.follow_spotify(hwnd, &spotify, ctx);
-                    }
-                } else {
-                    self.last_follow_pos = None;
-                }
-            }
-            WindowMode::Fullscreen => {
-                self.set_window_visible(ctx, self.user_visible);
-            }
-            WindowMode::Docked | WindowMode::Overlay => {
-                let ppp = ctx.pixels_per_point();
-                let placement =
-                    platform::compute_placement(&self.config, self.spotify.as_ref(), ppp);
-                let show = self.user_visible && placement.visible;
-                self.set_window_visible(ctx, show);
-                if show {
-                    let signature = (placement.rect, true);
-                    if self.last_applied != Some(signature) || self.force_placement {
-                        platform::apply_placement(hwnd, &placement);
-                        self.last_applied = Some(signature);
-                    }
-                }
-            }
-        }
+        self.set_window_visible(ctx, self.user_visible);
 
         self.force_placement = false;
     }
@@ -682,7 +587,6 @@ impl VeeetApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(show));
             self.effective_visible = show;
             if show {
-                self.last_applied = None;
                 self.force_placement = true;
             }
         }
@@ -707,71 +611,6 @@ impl VeeetApp {
             let logical = pos.to_logical::<f32>(ppp as f64);
             self.config.window.windowed_x = Some(logical.x);
             self.config.window.windowed_y = Some(logical.y);
-        }
-    }
-
-    fn follow_spotify(&mut self, hwnd: HWND, spotify: &SpotifyWindow, ctx: &egui::Context) {
-        if platform::is_minimized(hwnd) {
-            return;
-        }
-        let Some(own) = platform::outer_rect(hwnd) else {
-            return;
-        };
-        let areas = platform::work_area_for(spotify.hwnd);
-        let ppp = ctx.pixels_per_point();
-        let gap = (self.config.window.dock_gap * ppp).round() as i32;
-        let width = own.width();
-        let height = own.height();
-
-        let right_x = spotify.rect.right + gap;
-        let left_x = spotify.rect.left - gap - width;
-        let x = if right_x + width <= areas.work.right {
-            right_x
-        } else if left_x >= areas.work.left {
-            left_x
-        } else {
-            (areas.work.right - width).max(areas.work.left)
-        };
-        let y = spotify
-            .rect
-            .top
-            .clamp(areas.work.top, (areas.work.bottom - height).max(areas.work.top));
-
-        if own.left == x && own.top == y {
-            return;
-        }
-        platform::set_window_position(hwnd, x, y);
-        self.last_follow_pos = Some((x, y));
-    }
-
-    fn refresh_spotify(&mut self, now: Instant) {
-        if let Some(current) = self.spotify.clone() {
-            match platform::refresh_spotify(&current) {
-                Some(updated) => self.spotify = Some(updated),
-                None => {
-                    log::info!("La ventana de Spotify ya no existe");
-                    self.spotify = None;
-                    self.last_spotify_search = now;
-                    self.last_applied = None;
-                }
-            }
-        }
-
-        if self.spotify.is_none()
-            && now.duration_since(self.last_spotify_search) >= SPOTIFY_SEARCH_INTERVAL
-        {
-            self.last_spotify_search = now;
-            self.spotify = platform::find_spotify_window(&self.config.window.target_process);
-            if let Some(spotify) = &self.spotify {
-                log::info!(
-                    "Ventana objetivo encontrada: '{}' en {:?} (minimizado: {})",
-                    spotify.title,
-                    spotify.rect,
-                    spotify.minimized
-                );
-                self.last_applied = None;
-                self.last_follow_pos = None;
-            }
         }
     }
 
@@ -881,8 +720,6 @@ impl VeeetApp {
                 let saved = self.presets.saved_params().clone();
                 history::reset_tab(&mut self.config, tab, &saved, to);
                 if tab == MenuTab::Window {
-                    self.force_placement = true;
-                    self.last_follow_pos = None;
                     self.applied_topmost = None;
                 }
             }
@@ -893,16 +730,10 @@ impl VeeetApp {
                     self.history.redo(&mut self.config)
                 };
                 if done {
-                    self.force_placement = true;
-                    self.last_follow_pos = None;
                     self.applied_topmost = None;
                 }
             }
             MenuAction::SetMode(mode) => self.set_mode(mode),
-            MenuAction::FollowChanged => {
-                self.force_placement = true;
-                self.last_follow_pos = None;
-            }
             MenuAction::TopmostChanged => self.applied_topmost = None,
             MenuAction::SelectPreset(id) => {
                 // Elegir una escena a mano sale del modo aleatorio, que es
@@ -912,6 +743,11 @@ impl VeeetApp {
                 self.shuffle.restart();
             }
             MenuAction::ShuffleNext => self.shuffle.skip(),
+            MenuAction::CheckUpdate if !SELF_UPDATES => {
+                if let Err(err) = platform::open(RELEASES_URL) {
+                    log::warn!("No se pudo abrir {RELEASES_URL}: {err}");
+                }
+            }
             MenuAction::CheckUpdate => {
                 self.update_notified = false;
                 self.updater.check();
@@ -1002,15 +838,13 @@ impl VeeetApp {
             }
             MenuAction::OpenWebsite => {
                 let url = crate::ui::titlebar::CREDIT_URL;
-                if let Err(err) = std::process::Command::new("explorer").arg(url).spawn() {
+                if let Err(err) = platform::open(url) {
                     log::warn!("No se pudo abrir {url}: {err}");
                 }
             }
             MenuAction::OpenMarketFolder => {
                 let dir = self.presets.market_dir();
-                if let Err(err) = std::fs::create_dir_all(&dir)
-                    .and_then(|_| std::process::Command::new("explorer").arg(&dir).spawn())
-                {
+                if let Err(err) = std::fs::create_dir_all(&dir).and_then(|_| platform::open(&dir)) {
                     log::warn!("No se pudo abrir {}: {err}", dir.display());
                 }
             }
@@ -1061,7 +895,7 @@ impl VeeetApp {
         if !self.update_checked_at_start {
             self.update_checked_at_start = true;
             // No buscar con audio sintético de pruebas (--fake).
-            if self.config.update.check_on_start && self.fake.is_none() {
+            if SELF_UPDATES && self.config.update.check_on_start && self.fake.is_none() {
                 self.updater.check();
             }
         }
@@ -1248,29 +1082,19 @@ impl VeeetApp {
     }
 
     fn draw_debug(&self, ui: &egui::Ui, rect: egui::Rect) {
-        let spotify = self
-            .spotify
-            .as_ref()
-            .map(|s| {
-                format!("'{}' {}x{} min={}", s.title, s.rect.width(), s.rect.height(), s.minimized)
-            })
-            .unwrap_or_else(|| "no encontrado".to_string());
-
         let text = format!(
-            "Veeet · modo {}  (fps {:.0})\naudio: {}\nobjetivo: {}\nrms {:.3} · pico {:.3} · bass {:.2} · beat {} ({:.2}) · silent {}\nseguir Spotify {} · visible {} · ventana {:?}\nF11 pantalla completa · Esc salir · Ctrl+Alt+P ajustes · Ctrl+Alt+D debug · Ctrl+Alt+Q salir",
+            "Veeet · modo {}  (fps {:.0})\naudio: {}\nrms {:.3} · pico {:.3} · bass {:.2} · beat {} ({:.2}) · silent {}\nvisible {} · ventana {:?}\nF11 pantalla completa · Esc salir · Ctrl+Alt+P ajustes · Ctrl+Alt+D debug · Ctrl+Alt+Q salir",
             self.config.mode.label(),
             self.fps,
             self.audio_state.label(),
-            spotify,
             self.analysis.rms,
             self.analysis.peak,
             self.analysis.bass,
             self.analysis.beat,
             self.analysis.beat_env,
             self.analysis.silent,
-            if self.config.window.follow_spotify { "sí" } else { "no" },
             if self.user_visible { "sí" } else { "no" },
-            self.hwnd.map(|h| h.0 as isize),
+            self.hwnd.map(platform::window_id),
         );
 
         let font = egui::FontId::monospace(12.5);
@@ -1304,10 +1128,8 @@ impl eframe::App for VeeetApp {
             ui.interact(visible, egui::Id::unique("veeet-scene-area"), egui::Sense::click());
 
         let now = Instant::now();
-        let show_handle = !self.show_menu
-            && !self.config.mode.is_advanced()
-            && (self.config.mode == WindowMode::Windowed
-                || (self.config.mode == WindowMode::Fullscreen && self.ui_visible(now)));
+        let show_handle =
+            !self.show_menu && (self.config.mode == WindowMode::Windowed || self.ui_visible(now));
         // Soltar archivos sobre la ventana importa presets o pone una imagen.
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
             i.raw
@@ -1424,7 +1246,6 @@ fn window_content_rect(ctx: &egui::Context, frame: &eframe::Frame) -> egui::Rect
 #[derive(Clone, PartialEq)]
 struct EnvFields {
     mode: WindowMode,
-    target_process: String,
     audio_process: String,
     audio_mode: CaptureMode,
 }
@@ -1433,7 +1254,6 @@ impl EnvFields {
     fn of(config: &Config) -> Self {
         Self {
             mode: config.mode,
-            target_process: config.window.target_process.clone(),
             audio_process: config.audio.process.clone(),
             audio_mode: config.audio.mode,
         }
@@ -1441,7 +1261,6 @@ impl EnvFields {
 
     fn write(&self, config: &mut Config) {
         config.mode = self.mode;
-        config.window.target_process.clone_from(&self.target_process);
         config.audio.process.clone_from(&self.audio_process);
         config.audio.mode = self.audio_mode;
     }
@@ -1470,12 +1289,6 @@ impl EnvOverrides {
 }
 
 fn apply_env_overrides(config: &mut Config) {
-    if let Some(value) = env_var("TARGET") {
-        let value = value.trim();
-        if !value.is_empty() {
-            config.window.target_process = value.to_string();
-        }
-    }
     if let Some(value) = env_var("AUDIO_PROCESS") {
         let value = value.trim();
         if !value.is_empty() {
@@ -1493,8 +1306,6 @@ fn apply_env_overrides(config: &mut Config) {
     }
     if let Some(value) = env_var("MODE") {
         config.mode = match value.trim().to_ascii_lowercase().as_str() {
-            "overlay" => WindowMode::Overlay,
-            "docked" => WindowMode::Docked,
             "fullscreen" | "full" => WindowMode::Fullscreen,
             _ => WindowMode::Windowed,
         };

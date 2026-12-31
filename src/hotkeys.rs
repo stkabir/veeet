@@ -7,7 +7,6 @@ use crate::config::HotkeyCfg;
 pub enum HotkeyAction {
     ToggleVisible,
     CycleMode,
-    ToggleClickThrough,
     ToggleDebug,
     ToggleMenu,
     Quit,
@@ -32,7 +31,6 @@ impl Hotkeys {
         let entries = [
             (cfg.toggle_visible.as_str(), HotkeyAction::ToggleVisible),
             (cfg.cycle_mode.as_str(), HotkeyAction::CycleMode),
-            (cfg.toggle_click_through.as_str(), HotkeyAction::ToggleClickThrough),
             (cfg.toggle_debug.as_str(), HotkeyAction::ToggleDebug),
             (cfg.toggle_menu.as_str(), HotkeyAction::ToggleMenu),
             (cfg.quit.as_str(), HotkeyAction::Quit),
