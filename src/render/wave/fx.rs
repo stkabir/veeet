@@ -1,10 +1,12 @@
-//! Presets con feedback: Anillo líquido por bandas, Scope, Niagara, Windmill,
-//! X Marca y Partículas. Scope, Niagara, Windmill y X Marca son recreaciones
+//! Presets con feedback: Anillo líquido por bandas, Scope, Niagara, Windmill y
+//! X Marca. Scope, Niagara, Windmill y X Marca son recreaciones
 //! originales inspiradas en Windows Media Player (hechas a partir de observar
 //! su salida, sin código de Microsoft).
 //!
 //! Cada builder dibuja su geometría en `out` y devuelve los parámetros del
 //! feedback de GPU (`alchemy.wgsl`), que convierte los trazos en estelas.
+
+mod plenoptic;
 
 use std::f32::consts::{PI, TAU};
 
@@ -29,14 +31,14 @@ pub struct Frame<'a> {
 
 impl Frame<'_> {
     /// Sensibilidad relativa a la de fábrica (1.5 = 1).
-    fn sens(&self) -> f32 {
+    pub fn sens(&self) -> f32 {
         self.cfg.sensitivity.max(0.0) / 1.5
     }
 
-    fn min_dim(&self) -> f32 {
+    pub fn min_dim(&self) -> f32 {
         self.width.min(self.height)
     }
-    fn center(&self) -> (f32, f32) {
+    pub fn center(&self) -> (f32, f32) {
         (self.width * 0.5, self.height * 0.5)
     }
 }
@@ -49,17 +51,6 @@ const WMP_FPS: f32 = 30.0;
 /// media anchura de la franja de Windmill (0.095) son ahora ajustes del
 /// preset, con esos valores medidos por defecto.
 const WINDMILL_SPIN: f32 = 0.14;
-
-/// Un nodo de la malla de Partículas: posición, velocidad y reposo.
-#[derive(Clone, Copy)]
-struct MeshNode {
-    x: f32,
-    y: f32,
-    vx: f32,
-    vy: f32,
-    rest_x: f32,
-    rest_y: f32,
-}
 
 pub struct FxState {
     dt: f32,
@@ -84,28 +75,15 @@ pub struct FxState {
     pal_fade: f32,
     pal_rate: f32,
     pal_countdown: f32,
-    // Partículas (malla)
-    mesh: Vec<MeshNode>,
-    mesh_grid: u32,
-    mesh_aspect: f32,
-    mesh_cols: usize,
-    mesh_rows: usize,
-    /// Radio de la onda de choque que recorre la malla (0 = inactiva).
-    shock_r: f32,
-    shock_force: f32,
-    // Espigas
+    // Corona en forma de espigas
     spike_angle: f32,
-    // Esfera
+    // Gravedad
     sphere_rx: f32,
     sphere_ry: f32,
-    /// Nube de puntos de la esfera y el nº de bandas con que se armó.
+    /// Malla de la esfera.
     sphere_nodes: Vec<SphereNode>,
-    /// Llave de reconstrucción: zonas y densidad cuantizada.
+    /// Densidad cuantizada con que se armó la malla.
     sphere_key: u64,
-    /// Enlaces por punto de la red: 3 (derecha + 2 arriba), 2 o 1 (derecha).
-    /// Baja en mallas densas para caber en el presupuesto de vértices.
-    sphere_links: u32,
-    // Gravedad
     /// Picos vivos: en cada golpe nace uno al azar, se apilan y se apagan.
     peaks: Vec<Peak>,
     /// Tono único de la malla: en cada golpe salta `pull_hue_to` un paso
@@ -123,33 +101,22 @@ pub struct FxState {
     att_steps: f32,
     /// Reloj de emisión continua de Niagara (30 Hz, como el original).
     niagara_tick: f32,
+    /// Plenóptico espiral, flor y fuente.
+    plen: plenoptic::Plenoptic,
 }
 
-/// Un punto de la esfera de partículas: posición esférica fija, la banda
-/// que le toca por su zona y un resorte radial que la infla cuando suena.
+/// Un nudo de la malla de Gravedad: posición esférica fija y un resorte radial
+/// que lo estira cuando nace un pico.
 #[derive(Clone, Copy)]
 struct SphereNode {
     /// Latitud -PI/2..PI/2.
     theta: f32,
     /// Longitud 0..TAU.
     phi: f32,
-    /// Índice de la banda que representa su zona (para el color).
-    band: usize,
-    /// Mezcla de bandas: los 4 semilleros de zona más cercanos con peso
-    /// suave (normalizado). La energía que mueve el punto sale de la
-    /// mezcla, así la deformación es continua y las zonas no se ven como
-    /// parches con escalón en la frontera.
-    mix_band: [usize; 4],
-    mix_w: [f32; 4],
-    /// Distancia angular al centro de su zona, en radios de zona. De aquí
-    /// sale el peso del modo pulso, cuyo núcleo (meseta) lo gradúa el
-    /// ajuste "ancho de punta".
-    dn: f32,
-    /// Vecino derecho en su fila (la fila cierra sobre sí misma) y hasta
-    /// dos vecinos de la fila adyacente: los enlaces de la red.
-    /// `u32::MAX` cuando no hay fila arriba.
+    /// Vecino derecho en su fila (la fila cierra sobre sí misma) y vecino de la
+    /// fila de arriba (`u32::MAX` cuando no hay).
     link_r: u32,
-    link_up: [u32; 2],
+    link_up: u32,
     /// Offset radial del resorte (fracción del radio base).
     dr: f32,
     vdr: f32,
@@ -161,16 +128,12 @@ struct SphereNode {
     fe: f32,
 }
 
-/// Punto de la esfera ya proyectado: posición en pantalla, color base,
-/// profundidad y estado del resorte. Una sola proyección alimenta los
-/// puntos y sus enlaces.
+/// Nudo ya proyectado: posición en pantalla, aumento por cercanía y energía.
 #[derive(Clone, Copy)]
 struct SphereProj {
     x: f32,
     y: f32,
-    rgb: [f32; 3],
     persp: f32,
-    dr: f32,
     e: f32,
 }
 
@@ -203,19 +166,11 @@ impl FxState {
             pal_fade: 1.0,
             pal_rate: 1.0,
             pal_countdown: 120.0,
-            mesh: Vec::new(),
-            mesh_grid: 0,
-            mesh_aspect: 0.0,
-            mesh_cols: 0,
-            mesh_rows: 0,
-            shock_r: f32::INFINITY,
-            shock_force: 0.0,
             spike_angle: 0.0,
             sphere_rx: 0.35,
             sphere_ry: 0.0,
             sphere_nodes: Vec::new(),
             sphere_key: 0,
-            sphere_links: 3,
             peaks: Vec::new(),
             pull_hue: 0.0,
             pull_hue_to: 0.0,
@@ -224,6 +179,7 @@ impl FxState {
             att_tail: Vec::new(),
             att_steps: 0.0,
             niagara_tick: 0.0,
+            plen: plenoptic::Plenoptic::new(),
         }
     }
 
@@ -231,9 +187,6 @@ impl FxState {
     /// esfera, picos, colas) no se arrastra a la nueva.
     pub fn enter(&mut self) {
         self.kick = 0.0;
-        self.mesh.clear();
-        self.shock_r = f32::INFINITY;
-        self.shock_force = 0.0;
         self.sphere_nodes.clear();
         self.peaks.clear();
         self.pull_hue = self.hue;
@@ -243,6 +196,7 @@ impl FxState {
         self.att_tail.clear();
         self.att_steps = 0.0;
         self.niagara_tick = 0.0;
+        self.plen.clear();
     }
 
     /// xorshift32 en [0, 1).
@@ -379,21 +333,21 @@ impl FxState {
             VisualPreset::Niagara => self.niagara(out, f),
             VisualPreset::Windmill => self.windmill(out, f),
             VisualPreset::XMarks => self.xmarks(out, f),
-            VisualPreset::Particles => self.particles(out, f),
+            VisualPreset::Corona if f.cfg.corona_shape == 1 => self.spikes(out, f),
             VisualPreset::Corona => self.corona(out, f),
-            VisualPreset::Spikes => self.spikes(out, f),
-            VisualPreset::SphereBubble | VisualPreset::SpherePulse => self.sphere(out, f),
             VisualPreset::Gravity => self.gravity(out, f),
             VisualPreset::PlenCircles | VisualPreset::PlenLines | VisualPreset::PlenBars => {
                 self.plenoptic(out, f)
             }
+            VisualPreset::PlenSpiral => self.plen_spiral(out, f),
+            VisualPreset::PlenFlower => self.plen_flower(out, f),
+            VisualPreset::PlenFountain => self.plen_fountain(out, f),
             VisualPreset::Lorenz
             | VisualPreset::Rossler
             | VisualPreset::Aizawa
             | VisualPreset::Thomas => self.attractor(out, f),
-            VisualPreset::WavyForm3 | VisualPreset::Alchemy | VisualPreset::Ambience => {
-                FeedbackParams::zeroed()
-            }
+            // Las demás escenas se dibujan en otro lado.
+            _ => FeedbackParams::zeroed(),
         }
     }
 
@@ -707,7 +661,8 @@ impl FxState {
             rotation: turned * 0.5,
             // `fx_trail` por defecto (0.93) da ~0.994: la nube casi no decae.
             fade: remap_trail(f.cfg.fx_trail, 0.96, 0.995).powf(frames),
-            blur: f.cfg.windmill_blur,
+            // Con tinta se difunde menos: el desenfoque borraría los hilos.
+            blur: f.cfg.windmill_blur * (1.0 - 0.7 * f.cfg.windmill_ink),
             // Ondulación: rompe la nube en manchas como en el original.
             // Más ondulación en el golpe: los bordes de la nube se rompen en
             // jirones en vez de quedar lisos al separarse de la franja.
@@ -889,235 +844,6 @@ impl FxState {
     }
 
     // ------------------------------------------------------------------
-    // Partículas: una malla de nodos unidos por muelles (como el Mesh Grid
-    // de vizz.fm). Todos reaccionan juntos: los graves hinchan el centro, en
-    // cada golpe una onda de choque recorre la malla desde el centro y los
-    // agudos la hacen vibrar. Las aristas de la malla son las líneas.
-    // ------------------------------------------------------------------
-
-    /// (Re)construye la malla cuando cambia la rejilla o el aspecto.
-    fn build_mesh(&mut self, aspect: f32, grid: u32) {
-        let (rows, cols) = Self::mesh_dims(aspect, grid);
-        let spacing = 1.0 / rows as f32;
-        self.mesh.clear();
-        self.mesh.reserve(rows * cols);
-        for j in 0..rows {
-            for i in 0..cols {
-                let (x, y) = ((i as f32 + 0.5) * spacing, (j as f32 + 0.5) * spacing);
-                self.mesh.push(MeshNode { x, y, vx: 0.0, vy: 0.0, rest_x: x, rest_y: y });
-            }
-        }
-        self.mesh_cols = cols;
-        self.mesh_rows = rows;
-        self.mesh_grid = grid;
-        self.mesh_aspect = aspect;
-    }
-
-    /// Rejilla de la malla: `grid` puntos en el lado corto, con un tope de
-    /// puntos totales (cada uno son 6 vértices y el presupuesto es de 120k).
-    fn mesh_dims(aspect: f32, grid: u32) -> (usize, usize) {
-        const MAX_DOTS: f32 = 16_000.0;
-        let grid = (grid.clamp(8, 200)) as f32;
-        let mut rows = grid;
-        let mut cols = aspect * rows;
-        if rows * cols > MAX_DOTS {
-            let k = (MAX_DOTS / (rows * cols)).sqrt();
-            rows *= k;
-            cols *= k;
-        }
-        (rows.round() as usize, cols.round() as usize)
-    }
-
-    fn particles(&mut self, out: &mut Vec<Vertex>, f: &Frame<'_>) -> FeedbackParams {
-        resample_bands(&f.analysis.bands, 3, &mut self.bands);
-        if self.bands.len() < 3 {
-            return self.feedback(f.cfg.fx_trail);
-        }
-        let (bass, mid, treble) = (self.bands[0], self.bands[1], self.bands[2]);
-        let (w, h) = (f.width, f.height);
-        let aspect = w / h.max(1.0);
-        let dt = self.dt;
-        let t = f.time;
-        let level = f.analysis.level.clamp(0.0, 1.0);
-        let kick = self.kick;
-        let cfg = f.cfg;
-
-        let grid = cfg.particles_grid.max(4);
-        let (want_rows, want_cols) = Self::mesh_dims(aspect, grid);
-        if self.mesh.is_empty()
-            || self.mesh_grid != grid
-            || self.mesh_rows != want_rows
-            || self.mesh_cols != want_cols
-            || (self.mesh_aspect - aspect).abs() > 0.01
-        {
-            self.build_mesh(aspect, grid);
-        }
-        let cols = self.mesh_cols;
-        let rows = self.mesh_rows;
-        // La malla se arma con `rows` filas: ése es el largo de reposo.
-        let spacing = 1.0 / rows as f32;
-
-        // Onda de choque: en cada golpe nace en el centro con la fuerza del
-        // beat y crece hasta salir de la pantalla.
-        if f.analysis.beat && cfg.particles_shock > 0.01 {
-            self.shock_r = spacing * 2.0;
-            self.shock_force = cfg.particles_shock * (0.5 + 0.9 * f.analysis.beat_strength);
-        }
-        if self.shock_r.is_finite() {
-            self.shock_r += dt * 0.55 * (1.0 + 0.4 * mid);
-            if self.shock_r > (aspect * aspect + 1.0).sqrt() + 0.5 {
-                self.shock_r = f32::INFINITY;
-                self.shock_force = 0.0;
-            }
-        }
-
-        // --- Física: muelles hacia el reposo (tensión) y con las vecinas
-        // derecha y de abajo, bulto central con los graves, empuje de la onda
-        // de choque y vibración fina de los agudos. La fuerza de cada muelle
-        // es simétrica, así se evalúa una sola vez. ---
-        let tension = 14.0 * (0.3 + 1.4 * cfg.particles_tension);
-        let spring = 10.0;
-        let damp = (-dt * 3.2).exp();
-        let (ccx, ccy) = (aspect * 0.5, 0.5);
-        let diag = (aspect * aspect + 1.0).sqrt();
-        let band = spacing * 2.2;
-
-        let mut mesh = std::mem::take(&mut self.mesh);
-        let mut force: Vec<(f32, f32)> = vec![(0.0, 0.0); mesh.len()];
-        for j in 0..rows {
-            for i in 0..cols {
-                let idx = j * cols + i;
-                let p = mesh[idx];
-                // Muelle de reposo: la malla siempre quiere volver a plana.
-                force[idx].0 += (p.rest_x - p.x) * tension;
-                force[idx].1 += (p.rest_y - p.y) * tension;
-                // Muelles con las vecinas de la derecha y de abajo.
-                for nidx in
-                    [(i + 1 < cols).then_some(idx + 1), (j + 1 < rows).then_some(idx + cols)]
-                        .into_iter()
-                        .flatten()
-                {
-                    let q = mesh[nidx];
-                    let (ddx, ddy) = (q.x - p.x, q.y - p.y);
-                    let d = (ddx * ddx + ddy * ddy).sqrt().max(1e-4);
-                    let push = (d - spacing) * spring;
-                    let (ux, uy) = (ddx / d, ddy / d);
-                    force[idx].0 += ux * push;
-                    force[idx].1 += uy * push;
-                    force[nidx].0 -= ux * push;
-                    force[nidx].1 -= uy * push;
-                }
-                // Bulto central: los graves empujan desde el centro hacia
-                // afuera, con más fuerza cerca del centro.
-                let (ox, oy) = (p.rest_x - ccx, p.rest_y - ccy);
-                let od = (ox * ox + oy * oy).sqrt().max(1e-3);
-                let bulge = bass * 0.5 * (1.0 - od / diag).max(0.0);
-                force[idx].0 += ox / od * bulge;
-                force[idx].1 += oy / od * bulge;
-                // Onda de choque: empuje gaussiano al paso del frente.
-                if self.shock_r.is_finite() {
-                    let (ox, oy) = (p.x - ccx, p.y - ccy);
-                    let od = (ox * ox + oy * oy).sqrt().max(1e-3);
-                    let d = od - self.shock_r;
-                    let g = (-(d * d) / (band * band)).exp();
-                    let push = self.shock_force * 3.0 * g;
-                    force[idx].0 += ox / od * push;
-                    force[idx].1 += oy / od * push;
-                }
-                // Vibración fina de los agudos, con fase propia por nodo.
-                force[idx].0 += treble * 0.5 * (idx as f32 * 0.618 + t * 9.0).sin();
-                force[idx].1 += treble * 0.5 * (idx as f32 * 0.618 + t * 11.0).cos();
-            }
-        }
-        for (p, fc) in mesh.iter_mut().zip(force) {
-            p.vx = (p.vx + fc.0 * dt) * damp;
-            p.vy = (p.vy + fc.1 * dt) * damp;
-            p.x += p.vx * dt;
-            p.y += p.vy * dt;
-        }
-
-        // --- Dibujo: puntos. Cada nodo es un cuadrito minúsculo (6 vértices),
-        // tan denso que en conjunto se ve como millones; brillan con el
-        // desplazamiento y la onda de choque los enciende al pasar. ---
-        let custom = palette::custom(cfg);
-        let s = (f.ppp * 0.7 * cfg.particles_size).max(0.8);
-        let hw = (f.ppp * 0.5 * cfg.particles_size).max(0.3);
-        for p in mesh.iter() {
-            let (sx, sy) = (p.x / aspect * w, p.y * h);
-            let disp = ((p.x - p.rest_x).powi(2) + (p.y - p.rest_y).powi(2)).sqrt() / spacing;
-            // La onda de choque enciende los puntos por los que pasa.
-            let ring = if self.shock_r.is_finite() {
-                let d = ((sx - w * 0.5).powi(2) + (sy - h * 0.5).powi(2)).sqrt();
-                (-(d - self.shock_r * h).powi(2) / (band * band * h * h)).exp()
-            } else {
-                0.0
-            };
-            let tone = self.hue + (disp * 0.06).min(0.2) + 0.25 * ring * self.shock_force;
-            let rgb = palette::paint(&custom, tone);
-            let c = scale_rgb(
-                rgb,
-                (0.16
-                    + 0.45 * level
-                    + (disp * 0.55).min(1.0)
-                    + 1.3 * ring * self.shock_force
-                    + 0.45 * kick)
-                    .min(2.2),
-            );
-            push_tri(out, (sx - s, sy - s), (sx + s, sy - s), (sx + s, sy + s), c, c, c);
-            push_tri(out, (sx - s, sy - s), (sx + s, sy + s), (sx - s, sy + s), c, c, c);
-        }
-
-        // --- Enlaces opcionales: aristas tenues hacia la derecha y hacia
-        // abajo; solo con mallas chicas (el presupuesto de vértices no da
-        // para enlaces en las muy densas). ---
-        // Punto (6 vértices) + 2 enlaces (12) por nodo dentro del tope.
-        if cfg.particles_links > 0.01 && mesh.len() * 18 <= super::MAX_VERTICES {
-            let link_c = scale_rgb(
-                palette::paint(&custom, self.hue),
-                cfg.particles_links * (0.25 + 0.4 * level + 0.3 * kick),
-            );
-            for j in 0..rows {
-                for i in 0..cols {
-                    let idx = j * cols + i;
-                    let p = mesh[idx];
-                    let (sx, sy) = (p.x / aspect * w, p.y * h);
-                    if i + 1 < cols {
-                        let q = mesh[idx + 1];
-                        push_segment(
-                            out,
-                            (sx, sy),
-                            (q.x / aspect * w, q.y * h),
-                            link_c,
-                            link_c,
-                            hw,
-                        );
-                    }
-                    if j + 1 < rows {
-                        let q = mesh[idx + cols];
-                        push_segment(
-                            out,
-                            (sx, sy),
-                            (q.x / aspect * w, q.y * h),
-                            link_c,
-                            link_c,
-                            hw,
-                        );
-                    }
-                }
-            }
-        }
-        self.mesh = mesh;
-
-        FeedbackParams {
-            // En el golpe la estela respira un poco con la malla.
-            zoom: (1.0 + 0.004 * kick).powf(self.frames()),
-            blur: 0.5,
-            inject: 0.8,
-            ..self.feedback(cfg.fx_trail)
-        }
-    }
-
-    // ------------------------------------------------------------------
     // Corona: rayos desde el centro, uno por banda del espectro; en cada
     // golpe un fogonazo los alarga, los enciende y empuja la estela hacia
     // afuera.
@@ -1206,24 +932,25 @@ impl FxState {
     }
 
     // ------------------------------------------------------------------
-    // Espigas: rayos finos desde el centro, uno por banda del espectro, que
-    // giran con los graves (Bass Spin). En el golpe destellan.
+    // Corona en forma de espigas: rayos finos desde el centro, uno por banda del espectro, que
+    // giran con los graves (Bass Spin). En el golpe destellan
+    // (`corona_flare`).
     // ------------------------------------------------------------------
 
     fn spikes(&mut self, out: &mut Vec<Vertex>, f: &Frame<'_>) -> FeedbackParams {
-        let rays = f.cfg.spike_rays.max(4) as usize;
+        let rays = f.cfg.corona_rays.max(4) as usize;
         resample_bands(&f.analysis.bands, rays, &mut self.bands);
         if self.bands.len() < rays {
             return self.feedback(f.cfg.fx_trail);
         }
         let (cx, cy) = f.center();
-        let kick = self.kick;
+        let kick = self.kick * f.cfg.corona_flare;
         let custom = palette::custom(f.cfg);
-        let amp = f.cfg.spike_amplitude * f.sens();
+        let amp = f.cfg.corona_amplitude * f.sens();
 
         // Bass Spin: el giro base acelera con los graves.
         self.spike_angle +=
-            self.dt * (f.cfg.spike_speed * TAU * 0.06 + self.bands[0].clamp(0.0, 1.5) * 1.4);
+            self.dt * (f.cfg.corona_speed * TAU * 0.06 + self.bands[0].clamp(0.0, 1.5) * 1.4);
 
         let inner = f.min_dim() * 0.08;
         let max_len = f.min_dim() * 0.5;
@@ -1267,393 +994,13 @@ impl FxState {
         let frames = self.frames();
         FeedbackParams {
             // La estela contra-rotación: el rastro gira al otro lado.
-            rotation: -0.0025 * f.cfg.spike_speed * frames,
+            rotation: -0.0025 * f.cfg.corona_speed * frames,
             zoom: (1.0 + 0.006 * kick).powf(frames),
             time: f.time,
             blur: 0.6,
             inject: 0.7,
             fade: remap_trail(f.cfg.fx_trail, 0.88, 0.97).powf(frames),
             ..self.feedback(f.cfg.fx_trail)
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // Esfera: nube de puntos con la textura de Partículas, tejida con una
-    // red de enlaces tenues. La superficie se reparte en zonas orgánicas
-    // (Voronoi esférico) y cada zona es una banda del espectro, barajada
-    // por toda la esfera; cada punto mezcla su banda con la de sus zonas
-    // vecinas, así el golpe de cada banda infla su región con transición
-    // continua — nunca parches con escalón — y la red se estira con ella.
-    // ------------------------------------------------------------------
-
-    /// (Re)construye la nube de puntos: filas de latitud con puntos repartidos
-    /// por longitud (densidad ∝ cos θ, textura pareja) y filas alternadas
-    /// desfasadas medio paso. La superficie se reparte en `rings` zonas
-    /// orgánicas (Voronoi esférico): semillas en espiral de Fibonacci y cada
-    /// punto mezcla las bandas de sus zonas vecinas con peso suave; las
-    /// bandas se barajan entre las zonas.
-    fn build_sphere(&mut self, rings: usize, density: f32) {
-        // Densidad: 4 filas por banda (escaladas por el ajuste) y el doble de
-        // longitudes en el ecuador (paso horizontal = paso vertical). El tope
-        // es de vértices: 6 por punto y 6 por segmento de la red. La
-        // densidad manda: los enlaces bajan a 2, 1 y 0 por punto antes de
-        // recortar la escala de la malla.
-        let density = density.clamp(0.3, 2.5);
-        let mut rows = ((rings * 4).clamp(16, 80)) as f32 * density;
-        let mut lon_eq = 2.0 * rows;
-        let est = lon_eq * rows * 0.64;
-        const BUDGET: f32 = 112_000.0;
-        let mut links = 3.0_f32;
-        while links > 0.0 && est * (6.0 + 6.0 * links) > BUDGET {
-            links -= 1.0;
-        }
-        if links == 0.0 && est * 6.0 > BUDGET {
-            let k = (BUDGET / (est * 6.0)).sqrt();
-            rows = (rows * k).max(16.0);
-            lon_eq = 2.0 * rows;
-        }
-        let rows = rows.round() as usize;
-        self.sphere_links = links.round() as u32;
-
-        // Semillas de las zonas en espiral de Fibonacci (reparto uniforme),
-        // corridas al azar dentro de su celda para que ninguna salga
-        // geométrica, y la banda de cada zona barajada:
-        // graves/medios/agudos entremezclados.
-        let golden = PI * (3.0 - 5.0_f32.sqrt());
-        let mut seeds: Vec<[f32; 3]> = Vec::with_capacity(rings);
-        let mut zone_band: Vec<usize> = (0..rings).collect();
-        for i in (1..rings).rev() {
-            let j = ((self.random() * (i + 1) as f32) as usize).min(i);
-            zone_band.swap(i, j);
-        }
-        for i in 0..rings {
-            let z = 1.0 - 2.0 * (i as f32 + 0.5) / rings as f32;
-            let r = (1.0 - z * z).sqrt().max(1e-4);
-            let az = golden * i as f32;
-            let mut s = [r * az.cos(), r * az.sin(), z];
-            // Corrida al azar sobre el plano tangente de la semilla.
-            let t0 = if s[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
-            let mut t1 = [
-                s[1] * t0[2] - s[2] * t0[1],
-                s[2] * t0[0] - s[0] * t0[2],
-                s[0] * t0[1] - s[1] * t0[0],
-            ];
-            let n1 = (t1[0] * t1[0] + t1[1] * t1[1] + t1[2] * t1[2]).sqrt().max(1e-6);
-            t1 = [t1[0] / n1, t1[1] / n1, t1[2] / n1];
-            let t2 = [
-                s[1] * t1[2] - s[2] * t1[1],
-                s[2] * t1[0] - s[0] * t1[2],
-                s[0] * t1[1] - s[1] * t1[0],
-            ];
-            let (a, b) = ((self.random() - 0.5) * 0.5, (self.random() - 0.5) * 0.5);
-            s = [
-                s[0] + t1[0] * a + t2[0] * b,
-                s[1] + t1[1] * a + t2[1] * b,
-                s[2] + t1[2] * a + t2[2] * b,
-            ];
-            let len = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt().max(1e-6);
-            seeds.push([s[0] / len, s[1] / len, s[2] / len]);
-        }
-        // Ondas de borde: cada semilla deforma su distancia con una
-        // sinusoide propia (frecuencias y fases al azar); al cruzarse las
-        // ondas de dos zonas la frontera ondula, nunca sale recta.
-        let mut wob: Vec<[f32; 5]> = Vec::with_capacity(rings);
-        for _ in 0..rings {
-            wob.push([
-                2.0 + (self.random() * 3.0).floor(), // frecuencia en longitud
-                self.random() * TAU,                 // fase en longitud
-                1.0 + (self.random() * 3.0).floor(), // frecuencia en latitud
-                self.random() * TAU,                 // fase en latitud
-                0.16 + self.random() * 0.10,         // amplitud (radios de zona)
-            ]);
-        }
-
-        // Radio angular promedio de una zona (área 4π/N): gradúa tanto la
-        // mezcla de bandas como la meseta del modo pulso.
-        let r_ad = (4.0 / rings as f32).sqrt();
-        // Alcance de la mezcla: apenas pasa de la frontera de la zona (1.15
-        // radios). Los vecinos comparten algo de energía — no hay escalón
-        // entre zonas — pero el bulto se mantiene compacto.
-        let d_fall = 1.15 * r_ad;
-
-        self.sphere_nodes.clear();
-        self.sphere_nodes.reserve((lon_eq * rows as f32 * 0.7) as usize);
-        let mut prev_start: usize = 0;
-        let mut prev_n: usize = 0;
-        for j in 0..rows {
-            let v = (j as f32 + 0.5) / rows as f32;
-            let theta = std::f32::consts::PI * v - std::f32::consts::FRAC_PI_2;
-            let n_lon = ((lon_eq * theta.cos()).round() as usize).max(3);
-            let stagger = if j % 2 == 0 { 0.0 } else { PI / n_lon as f32 };
-            let start = self.sphere_nodes.len();
-            let (sin_t, cos_t) = theta.sin_cos();
-            for i in 0..n_lon {
-                let phi = (i as f32 + 0.5) / n_lon as f32 * TAU + stagger;
-                // Las 4 semillas de zona más cercanas, con su onda de borde
-                // sumada a la distancia angular.
-                let p = [cos_t * phi.cos(), sin_t, cos_t * phi.sin()];
-                let (mut top_d, mut top_z) = ([f32::MAX; 4], [0_usize; 4]);
-                for (z, s) in seeds.iter().enumerate() {
-                    let dot = p[0] * s[0] + p[1] * s[1] + p[2] * s[2];
-                    let w = wob[z];
-                    // Onda de la semilla: el término de longitud se apaga
-                    // hacia los polos para no rasgar la malla ahí.
-                    let wave = 0.65 * cos_t * (w[0] * phi + w[1]).sin()
-                        + 0.35 * (w[2] * theta + w[3]).sin();
-                    let d = dot.clamp(-1.0, 1.0).acos() + r_ad * w[4] * wave;
-                    for slot in 0..4 {
-                        if d < top_d[slot] {
-                            let mut k = 3;
-                            while k > slot {
-                                top_d[k] = top_d[k - 1];
-                                top_z[k] = top_z[k - 1];
-                                k -= 1;
-                            }
-                            top_d[slot] = d;
-                            top_z[slot] = z;
-                            break;
-                        }
-                    }
-                }
-                // Mezcla de bandas con caída smoothstep hasta 1.15 radios de
-                // zona, normalizada: 100% de la banda propia en el centro y
-                // un reparto suave hacia los vecinos.
-                let mut mix_w = [0.0_f32; 4];
-                let mut total = 0.0;
-                for s in 0..4 {
-                    let t = ((d_fall - top_d[s]) / d_fall).clamp(0.0, 1.0);
-                    mix_w[s] = t * t * (3.0 - 2.0 * t);
-                    total += mix_w[s];
-                }
-                if total > 1e-6 {
-                    for w in &mut mix_w {
-                        *w /= total;
-                    }
-                } else {
-                    mix_w[0] = 1.0;
-                }
-                // Distancia normalizada al centro de su zona: el peso del
-                // modo pulso (meseta + falda) se calcula por cuadro a partir
-                // del ajuste "ancho de punta", sin reconstruir la nube.
-                // Vecinos de la red: el derecho de la fila (que cierra sobre
-                // sí misma) y los dos más cercanos de la fila de arriba.
-                let link_r = (start + (i + 1) % n_lon) as u32;
-                let mut link_up = [u32::MAX; 2];
-                if prev_n > 0 {
-                    let base = i * prev_n / n_lon;
-                    link_up[0] = (prev_start + base) as u32;
-                    link_up[1] = (prev_start + (base + 1).min(prev_n - 1)) as u32;
-                }
-                self.sphere_nodes.push(SphereNode {
-                    theta,
-                    phi,
-                    band: zone_band[top_z[0]],
-                    mix_band: [
-                        zone_band[top_z[0]],
-                        zone_band[top_z[1]],
-                        zone_band[top_z[2]],
-                        zone_band[top_z[3]],
-                    ],
-                    mix_w,
-                    dn: (top_d[0] / r_ad).max(0.0),
-                    link_r,
-                    link_up,
-                    dr: 0.0,
-                    vdr: 0.0,
-                    ts: [0.0; 3],
-                    fe: 0.0,
-                });
-            }
-            prev_start = start;
-            prev_n = n_lon;
-        }
-    }
-
-    fn sphere(&mut self, out: &mut Vec<Vertex>, f: &Frame<'_>) -> FeedbackParams {
-        let rings = f.cfg.sphere_rings.max(4) as usize;
-        resample_bands(&f.analysis.bands, rings, &mut self.bands);
-        if self.bands.len() < rings {
-            return self.feedback(f.cfg.fx_trail);
-        }
-        // Reconstruye la nube cuando cambian las zonas o la densidad
-        // (cuantizada a pasos de 0.05 para no reconstruir en cada tick del
-        // slider).
-        let density = f.cfg.sphere_density.clamp(0.3, 2.5);
-        let key = ((density * 20.0).round() as u64).min(200)
-            | (rings as u64) << 8
-            | (f.cfg.sphere_shuffle as u64) << 16;
-        if self.sphere_nodes.is_empty() || self.sphere_key != key {
-            self.build_sphere(rings, density);
-            self.sphere_key = key;
-        }
-        let (cx, cy) = f.center();
-        let kick = self.kick;
-        let level = f.analysis.level.clamp(0.0, 1.0);
-        let cfg = f.cfg;
-        let custom = palette::custom(cfg);
-        let color_at = |t: f32| palette::paint(&custom, t);
-
-        self.sphere_ry += self.dt * cfg.sphere_speed * 0.9;
-        self.sphere_rx += self.dt * cfg.sphere_speed * 0.4;
-        let base_r = f.min_dim() * 0.30;
-        // Ganancia interna de la deformación: montañas grandes sin tocar
-        // la sensibilidad (el slider sigue escalando encima de esto).
-        let amp = cfg.sphere_bulge * f.sens() * 3.2;
-        // Montaña del modo pulso: la falda nace del tamaño del parche
-        // (hasta la frontera de la zona, ~1.25 radios, ya ondulada por las
-        // ondas de borde) y de ahí seis escalones se hacen más pequeños
-        // hasta la meseta, cuyo radio gradúa el "ancho de punta".
-        let r_ad = (4.0 / rings as f32).sqrt();
-        let tip_n = cfg.sphere_tip.clamp(0.1, 1.2);
-        let tip = tip_n * r_ad;
-        let reach = (1.25 - tip_n).max(0.2) * r_ad;
-        let drop = |x: f32| {
-            let s = x.clamp(0.0, 1.0);
-            s * s * (3.0 - 2.0 * s)
-        };
-
-        let bands = self.bands.clone();
-        let dt = self.dt;
-        let t = f.time;
-
-        // Energía efectiva de un punto. Pulso: escalera de seis caídas —
-        // cada tramo plano el 65% y cae rápido al final — donde los
-        // niveles toman la energía de la banda de su zona (alturas
-        // parejas, se distinguen) y la base se cose con la mezcla de los
-        // vecinos, sin costuras. Burbuja: la mezcla pareja de siempre.
-        // Niveles de la montaña: meseta y seis caídas, más fuertes arriba
-        // (como una montaña escalonada); cada tramo va plano el 75% y cae
-        // en el 25% final para que el escalón se note de veras.
-        const STAIR: [f32; 7] = [1.0, 0.80, 0.62, 0.46, 0.32, 0.20, 0.10];
-        let energy = |n: &SphereNode| {
-            let e_mix =
-                n.mix_w.iter().zip(n.mix_band).fold(0.0_f32, |acc, (w, b)| acc + w * bands[b]);
-            if cfg.preset != VisualPreset::SpherePulse {
-                return e_mix;
-            }
-            let u = ((n.dn * r_ad - tip) / reach).clamp(0.0, 1.0) * 6.0;
-            let seg = u.floor().min(5.0) as usize;
-            let stair = (STAIR[seg]
-                - (STAIR[seg] - STAIR[seg + 1]) * drop((u - seg as f32 - 0.75) / 0.25)
-                - 0.10)
-                / 0.90;
-            stair * bands[n.band].clamp(0.0, 1.5) + (1.0 - stair) * 0.10 * e_mix
-        };
-
-        // --- Física: cada punto cuelga de un resorte radial y escucha la
-        // mezcla de bandas de sus zonas cercanas. La energía sostenida
-        // define el objetivo del resorte, el golpe da el empujón inicial
-        // escalado por esa energía — el destello nace donde suena la banda,
-        // con transición continua hacia el resto de la esfera — y los
-        // agudos añaden un temblor fino con fase propia. ---
-        let tension = 38.0;
-        let damp = (-dt * 4.2).exp();
-        let beat_imp = if f.analysis.beat {
-            1.6 * (0.4 + 0.6 * f.analysis.beat_strength.clamp(0.0, 1.0))
-        } else {
-            0.0
-        };
-        for (idx, n) in self.sphere_nodes.iter_mut().enumerate() {
-            let e = energy(n);
-            let target = amp * (0.75 + 0.25 * kick) * e;
-            n.vdr += (target - n.dr) * tension * dt;
-            n.vdr += beat_imp * e;
-            n.vdr += 2.2 * e * (idx as f32 * 0.618 + t * 11.0).sin() * dt;
-            n.vdr *= damp;
-            n.dr += n.vdr * dt;
-        }
-
-        // --- Dibujo: puntos diminutos como los de Partículas y una red de
-        // enlaces tenues. Cada punto se enciende con la energía de su
-        // mezcla, brilla al estirarse y el hemisferio trasero se apaga con
-        // la profundidad. El tono va por la banda dominante de su zona. ---
-        let (sin_rx, cos_rx) = self.sphere_rx.sin_cos();
-        let fov = 2.2;
-        let dot = (f.ppp * 0.7 * cfg.particles_size).max(0.8);
-        let band_n = (rings - 1).max(1) as f32;
-
-        // Proyección única de todos los puntos: la comparten los enlaces y
-        // los puntos.
-        let mut proj = Vec::with_capacity(self.sphere_nodes.len());
-        for n in &self.sphere_nodes {
-            let e = energy(n);
-            let r = base_r * (1.0 + n.dr);
-            let (sin_t, cos_t) = n.theta.sin_cos();
-            let (x, y, z) = (r * cos_t * n.phi.cos(), r * sin_t, r * cos_t * n.phi.sin());
-            // Giro yaw alrededor del eje Y, luego pitch alrededor de X.
-            let (sin_ry, cos_ry) = self.sphere_ry.sin_cos();
-            let (x, z) = (x * cos_ry + z * sin_ry, -x * sin_ry + z * cos_ry);
-            let (y, z) = (y * cos_rx - z * sin_rx, y * sin_rx + z * cos_rx);
-            let persp = (fov / (fov + z / base_r)).max(0.2);
-            let d = n.band as f32 / band_n;
-            proj.push(SphereProj {
-                x: cx + x * persp,
-                y: cy + y * persp,
-                rgb: color_at(self.hue + 0.45 * d),
-                persp,
-                dr: n.dr,
-                e,
-            });
-        }
-
-        // --- Red: enlaces tenues hacia los vecinos que se tensan cuando la
-        // diferencia de desplazamiento crece — así se ve la superficie
-        // estirándose, no un parche flotando sobre la esfera. ---
-        let links = self.sphere_links;
-        if links > 0 {
-            let hw = (dot * 0.4).max(0.25);
-            for (idx, n) in self.sphere_nodes.iter().enumerate() {
-                let a = proj[idx];
-                let mut seg = |b: usize| {
-                    let b = proj[b];
-                    let stretch = ((a.dr - b.dr).abs() / amp.max(0.05)).min(1.0);
-                    let k = ((0.08 + 0.2 * level + 0.85 * stretch + 0.3 * kick * a.e)
-                        * (0.35 + 0.5 * (a.persp + b.persp) * 0.5))
-                        .min(1.2);
-                    let c = scale_rgb(
-                        [
-                            (a.rgb[0] + b.rgb[0]) * 0.5,
-                            (a.rgb[1] + b.rgb[1]) * 0.5,
-                            (a.rgb[2] + b.rgb[2]) * 0.5,
-                        ],
-                        k,
-                    );
-                    push_segment(out, (a.x, a.y), (b.x, b.y), c, c, hw);
-                };
-                seg(n.link_r as usize);
-                if links >= 2 && n.link_up[0] != u32::MAX {
-                    seg(n.link_up[0] as usize);
-                }
-                if links >= 3 && n.link_up[1] != u32::MAX {
-                    seg(n.link_up[1] as usize);
-                }
-            }
-        }
-
-        // --- Puntos: diminutos como los de Partículas, por encima de la
-        // red. Se encienden con la energía de su mezcla, brilla al
-        // estirarse y el hemisferio trasero se apaga con la profundidad. ---
-        for (idx, p) in proj.iter().enumerate() {
-            let disp = (p.dr / amp.max(0.05)).abs().min(1.0);
-            let shimmer = 0.3 * p.e * (idx as f32 * 0.618 + t * 9.0).sin();
-            let k = ((0.10 + 0.28 * level + 0.85 * p.e + 0.7 * disp + 0.5 * kick * p.e + shimmer)
-                * (0.45 + 0.4 * p.persp))
-                .min(2.6);
-            let c = scale_rgb(p.rgb, k);
-            let s = (dot * p.persp).max(0.5);
-            push_tri(out, (p.x - s, p.y - s), (p.x + s, p.y - s), (p.x + s, p.y + s), c, c, c);
-            push_tri(out, (p.x - s, p.y - s), (p.x + s, p.y + s), (p.x - s, p.y + s), c, c, c);
-        }
-
-        let frames = self.frames();
-        FeedbackParams {
-            zoom: (1.0 + 0.006 * kick).powf(frames),
-            rotation: -0.0012 * cfg.sphere_speed * frames,
-            time: f.time,
-            blur: 0.6,
-            inject: 0.7,
-            fade: remap_trail(cfg.fx_trail, 0.90, 0.975).powf(frames),
-            ..self.feedback(cfg.fx_trail)
         }
     }
 
@@ -1665,33 +1012,18 @@ impl FxState {
     // hacia afuera como espina y jala a los puntos cercanos hacia él con un
     // deslize tangencial propio; al morir, la red se recoge y rebota. Varios
     // picos conviven y el más fuerte inclina a la esfera entera hacia su
-    // lado. Dos texturas: la red de enlaces con puntos, o una membrana
-    // líquida rellena y brillante.
+    // lado. Es la textura «líquida», una membrana rellena y brillante; la de
+    // partículas vive en `stage::orbs`.
     // ------------------------------------------------------------------
 
-    /// Nube de puntos de Gravedad: la misma malla lat/long de la Esfera
-    /// (filas con densidad ∝ cos θ, filas alternadas desfasadas medio paso
-    /// y el mismo presupuesto de vértices), pero sin zonas: todos los
-    /// puntos cuelgan de un solo color y la red de enlaces es igual.
+    /// Malla lat/long de Gravedad: filas con densidad ∝ cos θ y filas
+    /// alternadas desfasadas medio paso.
     fn build_pull(&mut self, density: f32) {
-        let density = density.clamp(0.3, 2.5);
-        // 48 filas base (= 12 zonas × 4 de la Esfera), escaladas por la
-        // densidad; el tope es el mismo presupuesto de vértices.
-        let mut rows = (48.0 * density).clamp(16.0, 80.0);
-        let mut lon_eq = 2.0 * rows;
-        let est = lon_eq * rows * 0.64;
-        const BUDGET: f32 = 112_000.0;
-        let mut links = 3.0_f32;
-        while links > 0.0 && est * (6.0 + 6.0 * links) > BUDGET {
-            links -= 1.0;
-        }
-        if links == 0.0 && est * 6.0 > BUDGET {
-            let k = (BUDGET / (est * 6.0)).sqrt();
-            rows = (rows * k).max(16.0);
-            lon_eq = 2.0 * rows;
-        }
+        // 48 filas base, escaladas por la densidad; con 80 la malla cabe en el
+        // presupuesto de vértices.
+        let rows = (48.0 * density).clamp(16.0, 80.0);
+        let lon_eq = 2.0 * rows;
         let rows = rows.round() as usize;
-        self.sphere_links = links.round() as u32;
 
         self.sphere_nodes.clear();
         self.sphere_nodes.reserve((lon_eq * rows as f32 * 0.7) as usize);
@@ -1706,19 +1038,13 @@ impl FxState {
             for i in 0..n_lon {
                 let phi = (i as f32 + 0.5) / n_lon as f32 * TAU + stagger;
                 let link_r = (start + (i + 1) % n_lon) as u32;
-                let mut link_up = [u32::MAX; 2];
+                let mut link_up = u32::MAX;
                 if prev_n > 0 {
-                    let base = i * prev_n / n_lon;
-                    link_up[0] = (prev_start + base) as u32;
-                    link_up[1] = (prev_start + (base + 1).min(prev_n - 1)) as u32;
+                    link_up = (prev_start + i * prev_n / n_lon) as u32;
                 }
                 self.sphere_nodes.push(SphereNode {
                     theta,
                     phi,
-                    band: 0,
-                    mix_band: [0; 4],
-                    mix_w: [1.0, 0.0, 0.0, 0.0],
-                    dn: 0.0,
                     link_r,
                     link_up,
                     dr: 0.0,
@@ -1901,10 +1227,8 @@ impl FxState {
         let lean_x = lx * base_r * lean_k;
         let lean_y = ly * base_r * lean_k;
 
-        // --- Dibujo: la esfera entera cuelga del color del golpe. Textura
-        // "red": enlaces tensos y puntos diminutos, como en Esfera; "líquida":
-        // membrana rellena y brillante. La energía del jalón prende brillo,
-        // nunca cambia el tono. ---
+        // --- Dibujo: la esfera entera cuelga del color del golpe. La energía
+        // del jalón prende brillo, nunca cambia el tono. ---
         let fov = 2.2;
         let dot = (f.ppp * 0.7 * cfg.particles_size).max(0.8);
         let base = color_at(hue);
@@ -1929,164 +1253,113 @@ impl FxState {
             proj.push(SphereProj {
                 x: cx + x * persp + lean_x,
                 y: cy + y * persp + lean_y,
-                rgb: base,
                 persp,
-                dr: n.dr,
                 e,
             });
         }
 
-        if cfg.pull_texture == 1 {
-            // Textura líquida: cada celda de la malla se rellena con dos
-            // triángulos y se sombrea como membrana mojada. Las celdas se
-            // pintan de lejos a cerca (algoritmo del pintor por perspectiva)
-            // para que el frente tape al hemisferio trasero; la normal sale
-            // del producto cruz de las aristas de la red y el color es un
-            // reflejo falso del entorno: hondo abajo, brillante arriba, con
-            // un especular suave que barre y un ribete tenue en el contorno.
-            // Un solo tono en todo: solo varía la luminosidad.
-            let mut normals = vec![[0.0_f32; 3]; proj.len()];
-            for (idx, n) in self.sphere_nodes.iter().enumerate() {
-                let p = pos3[idx];
-                let q = pos3[n.link_r as usize];
-                let dr = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
-                let cr = if n.link_up[0] == u32::MAX {
-                    [0.0; 3]
-                } else {
-                    let up = pos3[n.link_up[0] as usize];
-                    let du = [up[0] - p[0], up[1] - p[1], up[2] - p[2]];
-                    [
-                        dr[1] * du[2] - dr[2] * du[1],
-                        dr[2] * du[0] - dr[0] * du[2],
-                        dr[0] * du[1] - dr[1] * du[0],
-                    ]
-                };
-                let cl = (cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]).sqrt();
-                if cl > 1e-6 {
-                    normals[idx] = [cr[0] / cl, cr[1] / cl, cr[2] / cl];
-                } else {
-                    // Polos y celdas degeneradas: la normal radial.
-                    let rl = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt().max(1e-6);
-                    normals[idx] = [p[0] / rl, p[1] / rl, p[2] / rl];
-                }
-            }
-            // Semivector del especular: la luz llega de arriba a la
-            // izquierda y adelante; el espectador está en z negativo (persp
-            // crece cuando z baja).
-            let (hx, hy, hz) = (-0.42_f32, -0.58, -1.7);
-            let hl = (hx * hx + hy * hy + hz * hz).sqrt();
-            let (hx, hy, hz) = (hx / hl, hy / hl, hz / hl);
-            // El horizonte del reflejo se mece lento: la luz corre por la
-            // superficie en vez de quedarse pintada.
-            let swy = (t * 0.7).sin() * 0.18;
-            let shade = |i: usize| -> [f32; 4] {
-                let nv = normals[i];
-                // Reflejo del espectador sobre la normal (rv = 2(n·v)n - v):
-                // su altura da el gradiente del entorno — brillo arriba,
-                // sombra honda abajo— como metal pulido. El plástico pinta
-                // la superficie con luz pareja; el líquido espeja.
-                let ry = -2.0 * nv[2] * nv[1];
-                let sky = ((-ry - 0.15 * nv[0] - swy) * 0.9 + 0.42).clamp(0.0, 1.0);
-                let fres = (1.0 - (-nv[2]).max(0.0)).powi(4);
-                let spec = (nv[0] * hx + nv[1] * hy + nv[2] * hz).max(0.0).powi(9);
-                let e = proj[i].e;
-                let k = (0.05
-                    + 1.35 * sky * sky
-                    + 0.35 * fres
-                    + 0.55 * spec
-                    + 0.5 * e * e
-                    + 0.4 * kick * e)
-                    .min(2.6);
-                scale_rgb(base, k)
+        // Textura líquida: cada celda de la malla se rellena con dos
+        // triángulos y se sombrea como membrana mojada. Las celdas se
+        // pintan de lejos a cerca (algoritmo del pintor por perspectiva)
+        // para que el frente tape al hemisferio trasero; la normal sale
+        // del producto cruz de las aristas de la red y el color es un
+        // reflejo falso del entorno: hondo abajo, brillante arriba, con
+        // un especular suave que barre y un ribete tenue en el contorno.
+        // Un solo tono en todo: solo varía la luminosidad.
+        let mut normals = vec![[0.0_f32; 3]; proj.len()];
+        for (idx, n) in self.sphere_nodes.iter().enumerate() {
+            let p = pos3[idx];
+            let q = pos3[n.link_r as usize];
+            let dr = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+            let cr = if n.link_up == u32::MAX {
+                [0.0; 3]
+            } else {
+                let up = pos3[n.link_up as usize];
+                let du = [up[0] - p[0], up[1] - p[1], up[2] - p[2]];
+                [
+                    dr[1] * du[2] - dr[2] * du[1],
+                    dr[2] * du[0] - dr[0] * du[2],
+                    dr[0] * du[1] - dr[1] * du[0],
+                ]
             };
-            let mut cells = Vec::with_capacity(self.sphere_nodes.len());
-            for (idx, n) in self.sphere_nodes.iter().enumerate() {
-                let b = n.link_r as usize;
-                let nb = &self.sphere_nodes[b];
-                if n.link_up[0] == u32::MAX || nb.link_up[0] == u32::MAX {
-                    continue;
-                }
-                let (c, d) = (nb.link_up[0] as usize, n.link_up[0] as usize);
-                let depth =
-                    (proj[idx].persp + proj[b].persp + proj[c].persp + proj[d].persp) * 0.25;
-                cells.push((idx, b, c, d, depth));
+            let cl = (cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]).sqrt();
+            if cl > 1e-6 {
+                normals[idx] = [cr[0] / cl, cr[1] / cl, cr[2] / cl];
+            } else {
+                // Polos y celdas degeneradas: la normal radial.
+                let rl = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt().max(1e-6);
+                normals[idx] = [p[0] / rl, p[1] / rl, p[2] / rl];
             }
-            cells.sort_by(|a, b| a.4.total_cmp(&b.4));
-            for (i0, i1, i2, i3, _) in cells {
-                let (q0, q1, q2, q3) = (proj[i0], proj[i1], proj[i2], proj[i3]);
-                let (c0, c1, c2, c3) = (shade(i0), shade(i1), shade(i2), shade(i3));
-                push_tri(out, (q0.x, q0.y), (q1.x, q1.y), (q2.x, q2.y), c0, c1, c2);
-                push_tri(out, (q0.x, q0.y), (q2.x, q2.y), (q3.x, q3.y), c0, c2, c3);
+        }
+        // Semivector del especular: la luz llega de arriba a la
+        // izquierda y adelante; el espectador está en z negativo (persp
+        // crece cuando z baja).
+        let (hx, hy, hz) = (-0.42_f32, -0.58, -1.7);
+        let hl = (hx * hx + hy * hy + hz * hz).sqrt();
+        let (hx, hy, hz) = (hx / hl, hy / hl, hz / hl);
+        // El horizonte del reflejo se mece lento: la luz corre por la
+        // superficie en vez de quedarse pintada.
+        let swy = (t * 0.7).sin() * 0.18;
+        let shade = |i: usize| -> [f32; 4] {
+            let nv = normals[i];
+            // Reflejo del espectador sobre la normal (rv = 2(n·v)n - v):
+            // su altura da el gradiente del entorno — brillo arriba,
+            // sombra honda abajo— como metal pulido. El plástico pinta
+            // la superficie con luz pareja; el líquido espeja.
+            let ry = -2.0 * nv[2] * nv[1];
+            let sky = ((-ry - 0.15 * nv[0] - swy) * 0.9 + 0.42).clamp(0.0, 1.0);
+            let fres = (1.0 - (-nv[2]).max(0.0)).powi(4);
+            let spec = (nv[0] * hx + nv[1] * hy + nv[2] * hz).max(0.0).powi(9);
+            let e = proj[i].e;
+            let k = (0.05
+                + 1.35 * sky * sky
+                + 0.35 * fres
+                + 0.55 * spec
+                + 0.5 * e * e
+                + 0.4 * kick * e)
+                .min(2.6);
+            scale_rgb(base, k)
+        };
+        let mut cells = Vec::with_capacity(self.sphere_nodes.len());
+        for (idx, n) in self.sphere_nodes.iter().enumerate() {
+            let b = n.link_r as usize;
+            let nb = &self.sphere_nodes[b];
+            if n.link_up == u32::MAX || nb.link_up == u32::MAX {
+                continue;
             }
-            // Sin red ni puntos: solo destellos mínimos en las crestas de
-            // los picos.
-            for p in &proj {
-                if p.e < 0.6 {
-                    continue;
-                }
-                let c = scale_rgb(base, 1.6 + 0.9 * p.e);
-                let s = (dot * 0.4 * p.persp).max(0.4);
-                push_tri(out, (p.x - s, p.y - s), (p.x + s, p.y - s), (p.x + s, p.y + s), c, c, c);
-                push_tri(out, (p.x - s, p.y - s), (p.x + s, p.y + s), (p.x - s, p.y + s), c, c, c);
+            let (c, d) = (nb.link_up as usize, n.link_up as usize);
+            let depth = (proj[idx].persp + proj[b].persp + proj[c].persp + proj[d].persp) * 0.25;
+            cells.push((idx, b, c, d, depth));
+        }
+        cells.sort_by(|a, b| a.4.total_cmp(&b.4));
+        for (i0, i1, i2, i3, _) in cells {
+            let (q0, q1, q2, q3) = (proj[i0], proj[i1], proj[i2], proj[i3]);
+            let (c0, c1, c2, c3) = (shade(i0), shade(i1), shade(i2), shade(i3));
+            push_tri(out, (q0.x, q0.y), (q1.x, q1.y), (q2.x, q2.y), c0, c1, c2);
+            push_tri(out, (q0.x, q0.y), (q2.x, q2.y), (q3.x, q3.y), c0, c2, c3);
+        }
+        // Sin red ni puntos: solo destellos mínimos en las crestas de
+        // los picos.
+        for p in &proj {
+            if p.e < 0.6 {
+                continue;
             }
-        } else {
-            // Red: los enlaces se tensan con la diferencia de estiramiento
-            // radial, como en Esfera.
-            let links = self.sphere_links;
-            if links > 0 {
-                let hw = (dot * 0.4).max(0.25);
-                for (idx, n) in self.sphere_nodes.iter().enumerate() {
-                    let a = proj[idx];
-                    let mut seg = |b: usize| {
-                        let b = proj[b];
-                        let stretch = ((a.dr - b.dr).abs() / amp.max(0.05)).min(1.0);
-                        let k = ((0.08 + 0.2 * level + 0.85 * stretch + 0.3 * kick * a.e)
-                            * (0.35 + 0.5 * (a.persp + b.persp) * 0.5))
-                            .min(1.2);
-                        let c = scale_rgb(
-                            [
-                                (a.rgb[0] + b.rgb[0]) * 0.5,
-                                (a.rgb[1] + b.rgb[1]) * 0.5,
-                                (a.rgb[2] + b.rgb[2]) * 0.5,
-                            ],
-                            k,
-                        );
-                        push_segment(out, (a.x, a.y), (b.x, b.y), c, c, hw);
-                    };
-                    seg(n.link_r as usize);
-                    if links >= 2 && n.link_up[0] != u32::MAX {
-                        seg(n.link_up[0] as usize);
-                    }
-                    if links >= 3 && n.link_up[1] != u32::MAX {
-                        seg(n.link_up[1] as usize);
-                    }
-                }
-            }
-
-            // Puntos: brillo por energía del jalón, destello al estirarse y
-            // apagado con la profundidad del hemisferio trasero.
-            for (idx, p) in proj.iter().enumerate() {
-                let disp = (p.dr / amp.max(0.05)).abs().min(1.0);
-                let shimmer = 0.3 * p.e * (idx as f32 * 0.618 + t * 9.0).sin();
-                let k =
-                    ((0.10 + 0.28 * level + 0.85 * p.e + 0.7 * disp + 0.5 * kick * p.e + shimmer)
-                        * (0.45 + 0.4 * p.persp))
-                        .min(2.6);
-                let c = scale_rgb(p.rgb, k);
-                let s = (dot * p.persp).max(0.5);
-                push_tri(out, (p.x - s, p.y - s), (p.x + s, p.y - s), (p.x + s, p.y + s), c, c, c);
-                push_tri(out, (p.x - s, p.y - s), (p.x + s, p.y + s), (p.x - s, p.y + s), c, c, c);
-            }
+            let c = scale_rgb(base, 1.6 + 0.9 * p.e);
+            let s = (dot * 0.4 * p.persp).max(0.4);
+            push_tri(out, (p.x - s, p.y - s), (p.x + s, p.y - s), (p.x + s, p.y + s), c, c, c);
+            push_tri(out, (p.x - s, p.y - s), (p.x + s, p.y + s), (p.x - s, p.y + s), c, c, c);
         }
 
         let frames = self.frames();
+        let fade = remap_trail(cfg.fx_trail, 0.90, 0.975);
         FeedbackParams {
             zoom: (1.0 + 0.010 * kick).powf(frames),
             rotation: -0.0012 * cfg.sphere_speed * frames,
             time: f.time,
             blur: 0.6,
-            inject: 0.7,
-            fade: remap_trail(cfg.fx_trail, 0.90, 0.975).powf(frames),
+            // Entra lo que se apaga: así la membrana no se quema a blanco.
+            inject: (1.0 - fade) * 0.4,
+            fade: fade.powf(frames),
             ..self.feedback(cfg.fx_trail)
         }
     }
@@ -2134,26 +1407,7 @@ impl FxState {
         match mode {
             0 => {
                 // Círculos ahumados: dos pares de círculos de onda.
-                let c1 = match &custom {
-                    Some(colors) => palette::cycle3(colors, self.hue),
-                    None => self.plen_pair(
-                        [0.0, 0.0, 1.0],
-                        [1.0, 1.0, 0.0],
-                        f.time,
-                        120.0,
-                        f.cfg.color_cycle,
-                    ),
-                };
-                let c2 = match &custom {
-                    Some(colors) => palette::cycle3(colors, self.hue + 0.3),
-                    None => self.plen_pair(
-                        [0.0, 1.0, 0.0],
-                        [1.0, 0.63, 0.0],
-                        f.time,
-                        112.64,
-                        f.cfg.color_cycle,
-                    ),
-                };
+                let (c1, c2) = self.plen_colors(f);
                 for (xf, color, flip) in [(0.35_f32, c1, false), (0.65_f32, c2, true)] {
                     let ox = w * xf;
                     for (radius, boost) in [(0.25_f32, 1.0_f32), (0.255, 0.75)] {
@@ -2512,7 +1766,7 @@ impl FxState {
 
 /// Lleva el slider `fx_trail` al rango de persistencia propio de un preset:
 /// 0.80–0.98 cae en `lo..hi`; fuera de ahí sigue la misma recta.
-fn remap_trail(trail: f32, lo: f32, hi: f32) -> f32 {
+pub fn remap_trail(trail: f32, lo: f32, hi: f32) -> f32 {
     let t = (trail - 0.80) / 0.18;
     (lo + (hi - lo) * t).clamp(0.3, 0.998)
 }

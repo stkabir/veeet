@@ -10,10 +10,13 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 anyhow = "1"
+base64 = "0.23"
 bytemuck = { version = "1", features = ["derive"] }
 eframe = "0.37"
 env_logger = { version = "0.11", optional = true }
 global-hotkey = { version = "0.10", optional = true }
+# Abre las fotos que se eligen para la escena Imagen.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"], optional = true }
 log = "0.4"
 raw-window-handle = { version = "0.6", optional = true }
 realfft = "3.5"
@@ -21,7 +24,7 @@ rfd = { version = "0.18", optional = true }
 serde = { version = "1", features = ["derive"] }
 sha2 = { version = "0.10", optional = true }
 ed25519-dalek = { version = "2", optional = true }
-png = { version = "0.18", optional = true }
+png = "0.18"
 sysinfo = { version = "0.40", optional = true }
 toml = "1.2"
 ureq = { version = "3", features = ["json"], optional = true }
@@ -55,7 +58,7 @@ editor = [
     "dep:ed25519-dalek",
     "dep:env_logger",
     "dep:global-hotkey",
-    "dep:png",
+    "dep:image",
     "dep:raw-window-handle",
     "dep:rfd",
     "dep:sha2",

@@ -35,6 +35,7 @@ windmill_amplitude = 0.05
 windmill_blur = 5.0
 windmill_edge_gap = 0.012
 windmill_edge_lines = 2
+windmill_ink = 0.7
 windmill_join = 0.0
 windmill_speed = 1.0
 windmill_width = 0.05

@@ -15,18 +15,20 @@ use super::theme::{
     INK_SOFT, OBSIDIAN, apply_style, body, display, hairline, mono, with_alpha,
 };
 use super::widgets::{
-    Glyph, accent_button, choice_row, draw_preset_icon, field_label, fmt_secs, fmt_times,
-    ghost_button, group_label, icon_button, nav_chip, paint_glyph, preset_tile, seg_button,
-    segments, shuffle_tile, slider, slider_fmt, slider_row, slider_u32, slider_u32_row, toggle,
-    toggle_row,
+    Glyph, Title, Was, accent_button, choice_row, draw_preset_icon, field_label, fmt_2_dec,
+    fmt_secs, fmt_times, ghost_button, group_label, icon_button, mark_changed, nav_chip,
+    paint_glyph, seg_button, segments, slider, slider_fmt, slider_row, slider_u32, slider_u32_row,
+    toggle, toggle_row,
 };
 use super::{MenuAction, MenuTab, ResetTo, TabGroup};
 use crate::audio::AudioApp;
 use crate::config::{
     CaptureMode, ColorMode, Config, VisualCfg, VisualPreset, WindowMode, range as r, shuffle_range,
 };
-use crate::preset::{Entry, Origin, PresetStore, SceneState, builtin_id};
+use crate::picture::ImageData;
+use crate::preset::{Entry, Origin, PresetStore, SceneState};
 use crate::update::{CURRENT_VERSION, UpdateState};
+use crate::visual::SceneGroup;
 
 /// Panel derecho: angosto, para que el visualizador siga siendo lo principal.
 const RAIL_WIDTH: f32 = 300.0;
@@ -139,7 +141,6 @@ pub fn draw_dock(
                         config.visual.preset,
                         presets,
                         &mut config.shuffle.enabled,
-                        accent,
                         &mut actions,
                     );
                 });
@@ -205,14 +206,13 @@ pub fn draw_dock(
     actions
 }
 
-/// Botón del preset activo (solo icono) que abre, encima del dock, la
-/// rejilla de presets de fábrica y la lista de presets propios e importados.
+/// Selector de escena: dice la activa y despliega los tipos, cada uno con sus
+/// escenas en un submenú.
 fn preset_menu(
     ui: &mut Ui,
     engine: VisualPreset,
     presets: &PresetStore,
     shuffle: &mut bool,
-    accent: Color32,
     actions: &mut Vec<MenuAction>,
 ) {
     let button = scene_button(ui, engine, &presets.active().preset.name, *shuffle, BRAND_BLUE)
@@ -221,104 +221,31 @@ fn preset_menu(
         } else {
             "Cambiar de escena"
         });
-    const COLS: usize = 5;
-    const GAP: f32 = 6.0;
-    let active_id = presets.active_id().to_string();
-    menu::show(Popup::menu(&button), 224.0, |ui| {
-        ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-        // «Aleatorio» es una escena más: la última casilla.
-        // Elegir cualquier otra escena lo apaga.
-        let on = *shuffle;
-        let tiles: Vec<Option<VisualPreset>> =
-            VisualPreset::all().into_iter().map(Some).chain([None]).collect();
-        for row in tiles.chunks(COLS) {
-            ui.horizontal(|ui| {
-                for &item in row {
-                    match item {
-                        Some(preset) => {
-                            let id = builtin_id(preset);
-                            let selected = !on && active_id == id;
-                            let edited =
-                                presets.find(&id).is_some_and(|i| presets.entries()[i].has_draft());
-                            let tile = preset_tile(ui, preset, selected, BRAND_CYAN);
-                            if edited {
-                                ui.painter().circle_filled(
-                                    tile.rect.right_top() + vec2(-6.0, 6.0),
-                                    3.0,
-                                    BRAND_VIOLET,
-                                );
-                            }
-                            let hover = if edited {
-                                format!("{} · con cambios sin guardar", preset.name())
-                            } else {
-                                preset.name().to_string()
-                            };
-                            if tile.on_hover_text(hover).clicked() {
-                                if active_id != id {
-                                    actions.push(MenuAction::SelectPreset(id));
-                                }
-                                *shuffle = false;
-                                ui.close();
-                            }
-                        }
-                        None => {
-                            if shuffle_tile(ui, on, BRAND_VIOLET)
-                                .on_hover_text(
-                                    "Aleatorio: va cambiando de escena solo \
-                                     (elige cuáles en App · Aleatorio)",
-                                )
-                                .clicked()
-                            {
-                                if on {
-                                    actions.push(MenuAction::ShuffleNext);
-                                } else {
-                                    *shuffle = true;
-                                    // Arranca ya con otra escena.
-                                    actions.push(MenuAction::ShuffleNext);
-                                }
-                                ui.close();
-                            }
-                        }
-                    }
-                }
-            });
+    // El marco del menú suma 6 px por lado y uno de borde.
+    let width = (button.rect.width() - 14.0).max(226.0);
+    menu::show(Popup::menu(&button), width, |ui| {
+        // «Aleatorio» es una opción más: elegir cualquier escena lo apaga.
+        if menu::choice(ui, Lead::Glyph(Glyph::Dice), "Aleatorio", *shuffle) && !*shuffle {
+            *shuffle = true;
+            // Arranca ya con otra escena.
+            actions.push(MenuAction::ShuffleNext);
         }
-        if on {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Aleatorio activo").font(super::theme::body(11.0)).color(accent),
-                );
-                if ghost_button(ui, "Siguiente").on_hover_text("Pasar ya a otra escena").clicked() {
-                    actions.push(MenuAction::ShuffleNext);
-                }
-            });
+        if *shuffle && menu::action(ui, Lead::None, "Siguiente escena", "") {
+            actions.push(MenuAction::ShuffleNext);
         }
-        let custom: Vec<&Entry> =
-            presets.entries().iter().filter(|e| e.origin != Origin::Builtin).collect();
-        if !custom.is_empty() {
-            ui.add_space(4.0);
-            group_label(ui, "MIS PRESETS E IMPORTADOS");
-            egui::ScrollArea::vertical().max_height(180.0).auto_shrink([false, true]).show(
-                ui,
-                |ui| {
-                    for entry in custom {
-                        let selected = entry.preset.id == active_id;
-                        if preset_row(ui, entry, selected).clicked() {
-                            if !selected {
-                                actions.push(MenuAction::SelectPreset(entry.preset.id.clone()));
-                            }
-                            *shuffle = false;
-                            ui.close();
-                        }
-                    }
-                },
-            );
+        menu::line(ui);
+        if let Some(id) = super::quick::scenes(ui, presets, *shuffle) {
+            if id != presets.active_id() {
+                actions.push(MenuAction::SelectPreset(id));
+            }
+            // Sigue abierto, para probar varias seguidas.
+            *shuffle = false;
         }
     });
 }
 
-/// Botón grande de la escena activa: icono y nombre. Todo él abre la
-/// rejilla de escenas.
+/// Botón grande de la escena activa: icono, nombre y la flecha de un selector.
+/// Todo él abre el menú de escenas.
 fn scene_button(
     ui: &mut Ui,
     engine: VisualPreset,
@@ -330,9 +257,21 @@ fn scene_button(
     let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&response));
     let hovered = response.hovered();
     let painter = ui.painter_at(rect.expand(1.0));
-    if hovered || open {
-        painter.rect_filled(rect, 12.0, hairline(if open { 12 } else { 8 }));
-    }
+    let lit = if open {
+        14
+    } else if hovered {
+        10
+    } else {
+        5
+    };
+    painter.rect_filled(rect, 12.0, hairline(lit));
+    painter.rect_stroke(rect, 12.0, Stroke::new(1.0, hairline(22)), StrokeKind::Inside);
+    let tip = if open { -2.5 } else { 2.5 };
+    let arrow = pos2(rect.right() - 16.0, rect.center().y);
+    painter.add(egui::Shape::line(
+        vec![arrow + vec2(-5.0, -tip), arrow + vec2(0.0, tip), arrow + vec2(5.0, -tip)],
+        Stroke::new(1.6, INK_SOFT),
+    ));
     let tile = Rect::from_min_size(rect.min + vec2(2.0, 2.0), vec2(40.0, 40.0));
     painter.rect_filled(tile, 11.0, with_alpha(accent, 26));
     painter.rect_stroke(tile, 11.0, Stroke::new(1.0, with_alpha(accent, 150)), StrokeKind::Inside);
@@ -344,7 +283,7 @@ fn scene_button(
     }
 
     let text_left = tile.right() + 10.0;
-    let text_w = (rect.right() - 8.0 - text_left).max(10.0);
+    let text_w = (arrow.x - 14.0 - text_left).max(10.0);
     let mut job = egui::text::LayoutJob::single_section(
         name.to_owned(),
         egui::TextFormat::simple(display(14.0), INK),
@@ -490,12 +429,19 @@ fn draw_body(
             }
             ui.add_space(8.0);
             let group = current_tab.group();
+            let changed = config.visual.changed_keys(presets.saved_params());
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                 for &candidate in MenuTab::tabs(group) {
                     let label = candidate.label(config.visual.preset);
-                    if nav_chip(ui, label, *current_tab == candidate, accent)
-                        .on_hover_text(candidate.hint())
+                    let edited = tab_changed(candidate, config.visual.preset, &changed);
+                    let hover = if edited {
+                        format!("{}. Tiene cambios sin guardar", candidate.hint())
+                    } else {
+                        candidate.hint().to_string()
+                    };
+                    if nav_chip(ui, label, *current_tab == candidate, edited, accent)
+                        .on_hover_text(hover)
                         .clicked()
                     {
                         *current_tab = candidate;
@@ -595,6 +541,17 @@ fn draw_body(
     );
 }
 
+/// Alguno de los ajustes `changed` está en la pestaña `tab`.
+fn tab_changed(tab: MenuTab, engine: VisualPreset, changed: &[String]) -> bool {
+    let has = |key: &str| changed.iter().any(|c| c == key);
+    match tab {
+        // Con todo y los botones que barajan, que «Restablecer» no toca.
+        MenuTab::Preset => scene::scene(engine).rows().any(|row| has(row.key)),
+        _ => super::history::scene_keys(tab, engine)
+            .is_some_and(|keys| keys.iter().any(|key| has(key))),
+    }
+}
+
 /// Pasa al grupo `target` (escena o app), a la última pestaña que se usó
 /// en él.
 fn switch_group(ui: &Ui, current_tab: &mut MenuTab, target: TabGroup) {
@@ -651,21 +608,29 @@ Ocultar ventana: {} · Salir: {} · Pantalla completa: F11",
     );
 }
 
-/// Slider de un campo de la escena (`v.$field`); doble clic lo vuelve al
-/// valor de fábrica de su motor.
+/// Lo que valía un ajuste, si es distinto de lo guardado.
+fn was<T: PartialEq>(now: &T, saved: &T, text: impl FnOnce(&T) -> String) -> Option<Was> {
+    (now != saved).then(|| Was::Text(text(saved)))
+}
+
+fn was_on(now: bool, saved: bool) -> Option<Was> {
+    was(&now, &saved, |on| if *on { "sí" } else { "no" }.to_string())
+}
+
+/// Slider de un campo de la escena (`v.$field`), marcado si no vale lo de
+/// `$saved`; doble clic lo vuelve al valor de fábrica de su motor.
 macro_rules! vslider {
-    (@fmt $fmt:expr, $ui:expr, $v:expr, $label:literal, $field:ident, $range:expr, $a:expr) => {
-        if slider_fmt($ui, $label, &mut $v.$field, $range, $a, $fmt).double_clicked() {
+    (@fmt $fmt:expr, $ui:expr, $v:expr, $saved:expr, $label:literal, $field:ident, $range:expr, $a:expr) => {
+        let title = Title::new(
+            $label,
+            was(&$v.$field, &$saved.$field, |value| $fmt(f64::from(*value))),
+        );
+        if slider_fmt($ui, title, &mut $v.$field, $range, $a, $fmt).double_clicked() {
             $v.$field = VisualCfg::defaults_for($v.preset).$field;
         }
     };
-    ($ui:expr, $v:expr, $label:literal, $field:ident, $range:expr, $a:expr) => {
-        vslider!(slider, $ui, $v, $label, $field, $range, $a)
-    };
-    ($slider:ident, $ui:expr, $v:expr, $label:literal, $field:ident, $range:expr, $a:expr) => {
-        if $slider($ui, $label, &mut $v.$field, $range, $a).double_clicked() {
-            $v.$field = VisualCfg::defaults_for($v.preset).$field;
-        }
+    ($ui:expr, $v:expr, $saved:expr, $label:literal, $field:ident, $range:expr, $a:expr) => {
+        vslider!(@fmt fmt_2_dec, $ui, $v, $saved, $label, $field, $range, $a)
     };
 }
 
@@ -685,6 +650,7 @@ fn stack<T>(
 fn tab_preset(ui: &mut Ui, cx: &mut TabCtx<'_>) {
     let a = cx.accent;
     let v = &mut cx.config.visual;
+    let mut saved = cx.presets.saved_params().clone();
     let mut shown_why = None;
     for (n, item) in scene::scene(v.preset).items.iter().enumerate() {
         match item {
@@ -697,7 +663,10 @@ fn tab_preset(ui: &mut Ui, cx: &mut TabCtx<'_>) {
             Item::Hint(text) => hint(ui, text),
             Item::Row(row) => {
                 let ok = row.when.as_ref().is_none_or(|w| (w.ok)(v));
-                ui.add_enabled_ui(ok, |ui| scene_row(ui, row, v, a));
+                ui.add_enabled_ui(ok, |ui| match row.kind {
+                    Kind::Image => image_row(ui, row, v, &saved, cx.actions),
+                    _ => scene_row(ui, row, v, &mut saved, a),
+                });
                 if let Some(w) = &row.when
                     && !ok
                     && shown_why != Some(w.why)
@@ -710,30 +679,106 @@ fn tab_preset(ui: &mut Ui, cx: &mut TabCtx<'_>) {
     }
 }
 
-fn scene_row(ui: &mut Ui, row: &Row, v: &mut VisualCfg, a: Color32) {
+/// Un control de la tabla de la escena, marcado si no vale lo de `saved`.
+fn scene_row(ui: &mut Ui, row: &Row, v: &mut VisualCfg, saved: &mut VisualCfg, a: Color32) {
     let desc = Some(row.desc);
+    let title = |was| Title::new(row.label, was);
     match &row.kind {
         Kind::Slider(get, range, fmt) => {
-            if slider_row(ui, row.label, desc, get(v), range.clone(), a, *fmt).double_clicked() {
+            let title = title(was(get(v), get(saved), |x| fmt(f64::from(*x))));
+            if slider_row(ui, title, desc, get(v), range.clone(), a, *fmt).double_clicked() {
                 *get(v) = *get(&mut VisualCfg::defaults_for(v.preset));
             }
         }
         Kind::Int(get, range) => {
-            if slider_u32_row(ui, row.label, desc, get(v), range.clone(), a).double_clicked() {
+            let title = title(was(get(v), get(saved), u32::to_string));
+            if slider_u32_row(ui, title, desc, get(v), range.clone(), a).double_clicked() {
                 *get(v) = *get(&mut VisualCfg::defaults_for(v.preset));
             }
         }
         Kind::Toggle(get) => {
-            toggle_row(ui, get(v), row.label, desc, a);
+            let title = title(was_on(*get(v), *get(saved)));
+            toggle_row(ui, get(v), title, desc, a);
         }
-        Kind::Choice(get, options) => choice_row(ui, row.label, desc, get(v), options, a),
+        Kind::Choice(get, options) => {
+            let name = |i: &u32| options.get(*i as usize).copied().unwrap_or("otro").to_string();
+            let title = title(was(get(v), get(saved), name));
+            choice_row(ui, title, desc, get(v), options, a);
+        }
         Kind::Bump(get) => {
-            if accent_button(ui, row.label, a).on_hover_text(row.desc).clicked() {
+            let button = accent_button(ui, row.label, a).on_hover_text(row.desc);
+            if button.clicked() {
                 let count = get(v);
                 *count = count.wrapping_add(1);
             }
+            let was = (get(v) != get(saved)).then_some(Was::Other);
+            let right = ui.max_rect().right();
+            mark_changed(ui, was.as_ref(), button.rect, right, button.rect);
         }
+        // Pide un archivo a la app: va en `image_row`.
+        Kind::Image => {}
     }
+}
+
+/// La imagen de la escena y el botón para cambiarla.
+fn image_row(
+    ui: &mut Ui,
+    row: &Row,
+    v: &VisualCfg,
+    saved: &VisualCfg,
+    actions: &mut Vec<MenuAction>,
+) {
+    const SIDE: f32 = 64.0;
+    ui.horizontal(|ui| {
+        let (rect, response) = ui.allocate_exact_size(vec2(SIDE, SIDE), Sense::click());
+        let edge = if response.hovered() { EDGE_HOVER } else { EDGE_REST };
+        ui.painter().rect_filled(rect, 8.0, Color32::BLACK);
+        if let Some(texture) = image_preview(ui.ctx(), &v.image) {
+            let size = texture.size_vec2();
+            let fit = (SIDE - 8.0) / size.max_elem().max(1.0);
+            ui.painter().image(
+                texture.id(),
+                Rect::from_center_size(rect.center(), size * fit),
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, hairline(edge)), StrokeKind::Inside);
+        ui.vertical(|ui| {
+            ui.add_space(4.0);
+            let button = ghost_button(ui, "Elegir imagen…").on_hover_text(row.desc);
+            let was = (!v.image.same(&saved.image)).then_some(Was::Other);
+            let right = ui.max_rect().right();
+            mark_changed(ui, was.as_ref(), button.rect, right, button.rect.union(rect));
+            hint(ui, "PNG, JPG o WebP. También puedes soltarla en la ventana.");
+            if button.clicked() || response.on_hover_text(row.desc).clicked() {
+                actions.push(MenuAction::PickImage);
+            }
+        });
+    });
+    ui.add_space(4.0);
+}
+
+/// Textura de la imagen; se rehace solo cuando cambia.
+fn image_preview(ctx: &egui::Context, image: &ImageData) -> Option<egui::TextureHandle> {
+    type Shown = Option<(ImageData, egui::TextureHandle)>;
+    let id = Id::unique("veeet-image-preview");
+    if let Some((shown, texture)) = ctx.data(|d| d.get_temp::<Shown>(id)).flatten()
+        && shown.same(image)
+    {
+        return Some(texture);
+    }
+    let pixels = image.pixels().ok()?;
+    let texture = ctx.load_texture(
+        "veeet-image-preview",
+        egui::ColorImage::from_rgba_unmultiplied(
+            [pixels.width as usize, pixels.height as usize],
+            &pixels.rgba,
+        ),
+        egui::TextureOptions::LINEAR,
+    );
+    ctx.data_mut(|d| d.insert_temp::<Shown>(id, Some((image.clone(), texture.clone()))));
+    Some(texture)
 }
 
 fn tab_light(ui: &mut Ui, cx: &mut TabCtx<'_>) {
@@ -744,19 +789,23 @@ fn tab_light(ui: &mut Ui, cx: &mut TabCtx<'_>) {
             let a = cx.accent;
             group_label(ui, "RESPLANDOR");
             let v = &mut cx.config.visual;
-            if slider(ui, "brillo", v.glow_mut(), r::GLOW, a).double_clicked() {
+            let saved = cx.presets.saved_params();
+            let glow = *saved.clone().glow_mut();
+            let title = Title::new("brillo", was(v.glow_mut(), &glow, |g| fmt_2_dec((*g).into())));
+            if slider(ui, title, v.glow_mut(), r::GLOW, a).double_clicked() {
                 *v.glow_mut() = *VisualCfg::defaults_for(v.preset).glow_mut();
             }
-            vslider!(ui, v, "umbral", bloom_threshold, r::UNIT, a);
-            vslider!(ui, v, "radio del resplandor", bloom_radius, r::UNIT, a);
+            vslider!(ui, v, saved, "umbral", bloom_threshold, r::UNIT, a);
+            vslider!(ui, v, saved, "radio del resplandor", bloom_radius, r::UNIT, a);
             hint(ui, "Umbral bajo: brilla todo. Alto: solo lo más intenso.");
         },
         |ui, cx| {
             let (a, v) = (cx.accent, &mut cx.config.visual);
+            let saved = cx.presets.saved_params();
             group_label(ui, "SALIDA");
-            vslider!(ui, v, "exposición", exposure, r::EXPOSURE, a);
-            vslider!(ui, v, "contraste", contrast, r::CONTRAST, a);
-            vslider!(ui, v, "viñeta", vignette, r::UNIT, a);
+            vslider!(ui, v, saved, "exposición", exposure, r::EXPOSURE, a);
+            vslider!(ui, v, saved, "contraste", contrast, r::CONTRAST, a);
+            vslider!(ui, v, saved, "viñeta", vignette, r::UNIT, a);
         },
     );
 }
@@ -767,9 +816,11 @@ fn tab_color(ui: &mut Ui, cx: &mut TabCtx<'_>) {
         cx,
         |ui, cx| {
             let (a, v) = (cx.accent, &mut cx.config.visual);
+            let saved = cx.presets.saved_params();
             group_label(ui, "COLORES DEL PRESET");
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                let mut last = Rect::NOTHING;
                 for (mode, label) in
                     [(ColorMode::Original, "Originales"), (ColorMode::Custom, "Personalizados")]
                 {
@@ -777,38 +828,49 @@ fn tab_color(ui: &mut Ui, cx: &mut TabCtx<'_>) {
                     if response.clicked() {
                         v.color_mode = mode;
                     }
+                    last = response.rect;
                 }
+                let before = was(&v.color_mode, &saved.color_mode, |mode| {
+                    let custom = *mode == ColorMode::Custom;
+                    if custom { "personalizados" } else { "originales" }.to_string()
+                });
+                let row = last.with_min_x(ui.max_rect().left());
+                mark_changed(ui, before.as_ref(), last, ui.max_rect().right(), row);
             });
             ui.add_space(4.0);
             ui.add_enabled_ui(v.color_mode == ColorMode::Custom, |ui| {
-                color_row(ui, "color 1", &mut v.color_a);
-                color_row(ui, "color 2", &mut v.color_b);
-                color_row(ui, "color 3", &mut v.color_c);
+                color_row(ui, "color 1", &mut v.color_a, saved.color_a);
+                color_row(ui, "color 2", &mut v.color_b, saved.color_b);
+                color_row(ui, "color 3", &mut v.color_c, saved.color_c);
             });
             ui.add_space(4.0);
-            vslider!(ui, v, "ciclo de color", color_cycle, r::COLOR_CYCLE, a);
+            vslider!(ui, v, saved, "ciclo de color", color_cycle, r::COLOR_CYCLE, a);
             ui.add_space(6.0);
             group_label(ui, "AJUSTE DE IMAGEN");
-            vslider!(ui, v, "tono", hue_shift, r::UNIT, a);
-            vslider!(ui, v, "saturación", saturation, r::SATURATION, a);
-            color_row(ui, "tinte", &mut v.tint);
+            vslider!(ui, v, saved, "tono", hue_shift, r::UNIT, a);
+            vslider!(ui, v, saved, "saturación", saturation, r::SATURATION, a);
+            color_row(ui, "tinte", &mut v.tint, saved.tint);
             ui.add_space(4.0);
-            vslider!(ui, v, "fuerza del tinte", tint_amount, r::UNIT, a);
-            color_row(ui, "fondo", &mut v.background);
+            vslider!(ui, v, saved, "fuerza del tinte", tint_amount, r::UNIT, a);
+            color_row(ui, "fondo", &mut v.background, saved.background);
         },
         |ui, cx| {
             let (a, v) = (cx.accent, &mut cx.config.visual);
+            let saved = cx.presets.saved_params();
             group_label(ui, "ENCUADRE");
-            vslider!(@fmt fmt_times, ui, v, "tamaño de la escena", scene_scale, r::SCENE_SCALE, a);
-            vslider!(ui, v, "posición horizontal", offset_x, r::OFFSET, a);
-            vslider!(ui, v, "posición vertical", offset_y, r::OFFSET, a);
+            vslider!(@fmt fmt_times, ui, v, saved, "tamaño de la escena", scene_scale, r::SCENE_SCALE, a);
+            vslider!(ui, v, saved, "posición horizontal", offset_x, r::OFFSET, a);
+            vslider!(ui, v, saved, "posición vertical", offset_y, r::OFFSET, a);
             ui.add_space(6.0);
             group_label(ui, "ESPEJO");
-            toggle(ui, &mut v.mirror_x, "Reflejar izquierda a derecha", a);
-            toggle(ui, &mut v.mirror_y, "Reflejar arriba a abajo", a);
+            let across = was_on(v.mirror_x, saved.mirror_x);
+            let title = Title::new("Reflejar izquierda a derecha", across);
+            toggle(ui, &mut v.mirror_x, title, a);
+            let title = Title::new("Reflejar arriba a abajo", was_on(v.mirror_y, saved.mirror_y));
+            toggle(ui, &mut v.mirror_y, title, a);
             ui.add_space(8.0);
             group_label(ui, "TIEMPO");
-            vslider!(@fmt fmt_times, ui, v, "velocidad de la escena", time_scale, r::TIME_SCALE, a);
+            vslider!(@fmt fmt_times, ui, v, saved, "velocidad de la escena", time_scale, r::TIME_SCALE, a);
         },
     );
 }
@@ -857,25 +919,31 @@ fn tab_shuffle(ui: &mut Ui, cx: &mut TabCtx<'_>) {
             let s = &mut cx.config.shuffle;
             toggle(ui, &mut s.all, "Todas, también las que crees después", a);
             ui.add_space(4.0);
-            for entry in cx.presets.entries() {
-                let id = &entry.preset.id;
-                let mut on = s.all || s.presets.iter().any(|p| p == id);
-                let label = format!("{} · {}", entry.preset.name, entry.preset.engine().name());
-                if toggle(ui, &mut on, &label, a).changed() {
-                    if s.all {
-                        // Pasar de "todas" a una lista: todas menos esta.
-                        s.all = false;
-                        s.presets = cx
-                            .presets
-                            .entries()
-                            .iter()
-                            .map(|e| e.preset.id.clone())
-                            .filter(|p| p != id)
-                            .collect();
-                    } else if on {
-                        s.presets.push(id.clone());
-                    } else {
-                        s.presets.retain(|p| p != id);
+            for group in SceneGroup::all() {
+                ui.add_space(4.0);
+                group_label(ui, &group.name().to_uppercase());
+                let members =
+                    cx.presets.entries().iter().filter(|e| e.preset.engine().group() == group);
+                for entry in members {
+                    let id = &entry.preset.id;
+                    let mut on = s.all || s.presets.iter().any(|p| p == id);
+                    let label = format!("{} · {}", entry.preset.name, entry.preset.engine().name());
+                    if toggle(ui, &mut on, label.as_str(), a).changed() {
+                        if s.all {
+                            // Pasar de "todas" a una lista: todas menos esta.
+                            s.all = false;
+                            s.presets = cx
+                                .presets
+                                .entries()
+                                .iter()
+                                .map(|e| e.preset.id.clone())
+                                .filter(|p| p != id)
+                                .collect();
+                        } else if on {
+                            s.presets.push(id.clone());
+                        } else {
+                            s.presets.retain(|p| p != id);
+                        }
                     }
                 }
             }
@@ -884,12 +952,16 @@ fn tab_shuffle(ui: &mut Ui, cx: &mut TabCtx<'_>) {
 }
 
 /// Etiqueta a la izquierda y selector de color a la derecha.
-fn color_row(ui: &mut Ui, label: &str, color: &mut [u8; 3]) {
+fn color_row(ui: &mut Ui, label: &str, color: &mut [u8; 3], saved: [u8; 3]) {
     ui.horizontal(|ui| {
-        ui.label(field_label(label));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            egui::color_picker::color_edit_button_srgb(ui, color);
-        });
+        let label = ui.label(field_label(label)).rect;
+        let button = ui
+            .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                egui::color_picker::color_edit_button_srgb(ui, color).rect
+            })
+            .inner;
+        let was = (*color != saved).then_some(Was::Color(saved));
+        mark_changed(ui, was.as_ref(), label, button.left(), label.union(button));
     });
 }
 
@@ -1001,7 +1073,8 @@ fn scene_zone(
                     SceneState::Edited => (
                         "Editado",
                         BRAND_VIOLET,
-                        "Cambios sin guardar. Se conservan aunque cambies de escena o cierres",
+                        "Cambios sin guardar: el punto violeta marca cada ajuste que cambió. \
+                         Se conservan aunque cambies de escena o cierres",
                     ),
                 }
             };
@@ -1121,7 +1194,7 @@ fn reset_menu(
     let button = ghost_button(ui, if open { "Restablecer ▴" } else { "Restablecer ▾" })
         .on_hover_text(format!("Volver «{tab_name}» o toda la escena a lo guardado o a fábrica"));
     let keys = super::history::scene_keys(tab, current.preset).unwrap_or_default();
-    let factory = VisualCfg::defaults_for(current.preset);
+    let factory = current.factory();
     let to_saved = !current.same_keys(saved, &keys);
     let to_factory = !current.same_keys(&factory, &keys);
     let whole = *current != factory;
@@ -1250,15 +1323,11 @@ fn tab_library(ui: &mut Ui, cx: &mut TabCtx<'_>) {
             group_label(ui, "NUEVO PRESET");
             hint(ui, "Elige el motor; empieza con sus valores de fábrica.");
             ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                for engine in VisualPreset::all() {
-                    if preset_tile(ui, engine, false, BRAND_CYAN)
-                        .on_hover_text(format!("Nuevo preset de {}", engine.name()))
-                        .clicked()
-                    {
-                        cx.actions.push(MenuAction::NewPreset(engine));
-                    }
+            let button = ghost_button(ui, "Elegir motor ▾");
+            menu::show(Popup::menu(&button), 220.0, |ui| {
+                if let Some(engine) = super::quick::engines(ui) {
+                    cx.actions.push(MenuAction::NewPreset(engine));
+                    ui.close();
                 }
             });
             ui.add_space(10.0);
@@ -1464,18 +1533,25 @@ fn tab_grid(ui: &mut Ui, cx: &mut TabCtx<'_>) {
         cx,
         |ui, cx| {
             let (a, v) = (cx.accent, &mut cx.config.visual);
+            let saved = cx.presets.saved_params();
             group_label(ui, "COPIAS");
-            toggle(ui, &mut v.grid_tile, "Repetir en mosaico", a);
+            let title = Title::new("Repetir en mosaico", was_on(v.grid_tile, saved.grid_tile));
+            toggle(ui, &mut v.grid_tile, title, a);
             ui.add_enabled_ui(v.grid_tile, |ui| {
-                vslider!(slider_u32, ui, v, "filas", grid_tile_rows, r::GRID_ROWS, a);
+                let rows = was(&v.grid_tile_rows, &saved.grid_tile_rows, u32::to_string);
+                let title = Title::new("filas", rows);
+                if slider_u32(ui, title, &mut v.grid_tile_rows, r::GRID_ROWS, a).double_clicked() {
+                    v.grid_tile_rows = VisualCfg::defaults_for(v.preset).grid_tile_rows;
+                }
             });
         },
         |ui, cx| {
             let (a, v) = (cx.accent, &mut cx.config.visual);
+            let saved = cx.presets.saved_params();
             group_label(ui, "MEZCLA");
             ui.add_enabled_ui(v.grid_tile, |ui| {
-                vslider!(ui, v, "solape", grid_tile_overlap, r::UNIT, a);
-                vslider!(ui, v, "opacidad", grid_tile_opacity, r::UNIT, a);
+                vslider!(ui, v, saved, "solape", grid_tile_overlap, r::UNIT, a);
+                vslider!(ui, v, saved, "opacidad", grid_tile_opacity, r::UNIT, a);
             });
         },
     );
@@ -1655,17 +1731,19 @@ fn tab_reaction(ui: &mut Ui, cx: &mut TabCtx<'_>) {
         cx,
         |ui, cx| {
             let (a, v) = (cx.accent, &mut cx.config.visual);
+            let saved = cx.presets.saved_params();
             group_label(ui, "MOVIMIENTO Y ESPECTRO");
-            vslider!(ui, v, "suavizado del movimiento", smoothing, r::UNIT, a);
-            vslider!(ui, v, "suavizado del espectro", spectrum_smoothing, r::UNIT, a);
+            vslider!(ui, v, saved, "suavizado del movimiento", smoothing, r::UNIT, a);
+            vslider!(ui, v, saved, "suavizado del espectro", spectrum_smoothing, r::UNIT, a);
             if v.preset.uses("freq_influence") {
-                vslider!(ui, v, "peso de frecuencias", freq_influence, r::UNIT, a);
+                vslider!(ui, v, saved, "peso de frecuencias", freq_influence, r::UNIT, a);
             }
         },
         |ui, cx| {
             let (a, v) = (cx.accent, &mut cx.config.visual);
+            let saved = cx.presets.saved_params();
             group_label(ui, "GOLPES");
-            vslider!(ui, v, "sensibilidad a golpes", beat_sensitivity, r::UNIT, a);
+            vslider!(ui, v, saved, "sensibilidad a golpes", beat_sensitivity, r::UNIT, a);
             hint(ui, "Cada escena guarda su propia reacción al audio.");
         },
     );
@@ -1718,4 +1796,109 @@ fn app_row(ui: &mut Ui, app: &AudioApp, selected: bool, accent: Color32) -> Resp
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{
+        Context, Event, FontDefinitions, FontFamily, Pos2, RawInput, Shape, epaint::ClippedShape,
+    };
+
+    fn texts(shapes: &[ClippedShape]) -> Vec<(String, Pos2)> {
+        fn collect(shape: &Shape, out: &mut Vec<(String, Pos2)>) {
+            match shape {
+                Shape::Text(t) => {
+                    out.push((t.galley.text().to_string(), t.pos + t.galley.size() * 0.5));
+                }
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        shapes.iter().for_each(|clipped| collect(&clipped.shape, &mut out));
+        out
+    }
+
+    fn dots(shapes: &[ClippedShape]) -> usize {
+        fn count(shape: &Shape) -> usize {
+            match shape {
+                Shape::Circle(c) => usize::from(c.radius == 3.0 && c.fill == BRAND_VIOLET),
+                Shape::Vec(shapes) => shapes.iter().map(count).sum(),
+                _ => 0,
+            }
+        }
+        shapes.iter().map(|clipped| count(&clipped.shape)).sum()
+    }
+
+    /// El ajuste cambiado lleva su punto, igual que su sección, y al pasar el
+    /// puntero dice lo que valía. Sin cambios no se marca nada.
+    #[test]
+    fn el_ajuste_cambiado_se_marca_y_dice_lo_que_valia() {
+        let ctx = Context::default();
+        let mut fonts = FontDefinitions::default();
+        let family = fonts.families[&FontFamily::Proportional].clone();
+        for name in ["outfit", "mono"] {
+            fonts.families.insert(FontFamily::Name(name.into()), family.clone());
+        }
+        ctx.set_fonts(fonts);
+
+        let root = std::env::temp_dir().join("veeet-test-panel-sin-archivos");
+        let mut presets =
+            PresetStore::open(root, &crate::preset::builtin_id(VisualPreset::StayTrue));
+        let saved = presets.saved_params().clone();
+        assert_eq!(saved.preset, VisualPreset::StayTrue);
+        let mut config = Config { visual: saved.clone(), ..Config::default() };
+        let mut frame = |visual: &VisualCfg, mut tab: MenuTab, pointer: Option<Pos2>| {
+            config.visual = visual.clone();
+            let mut shapes = Vec::new();
+            for _ in 0..3 {
+                let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 1400.0));
+                let events = pointer.map(Event::PointerMoved).into_iter().collect();
+                let input = RawInput { screen_rect: Some(screen), events, ..Default::default() };
+                let status = Status {
+                    source: "",
+                    audio: "",
+                    apps: &[],
+                    fps: 60.0,
+                    can_undo: false,
+                    can_redo: false,
+                    scene_state: SceneState::Edited,
+                    notice: None,
+                    update: &UpdateState::Idle,
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    draw_dock(ui, screen, &mut tab, &mut config, &mut presets, &status);
+                });
+                output.textures_delta.clear();
+                shapes = output.shapes;
+            }
+            shapes
+        };
+        let before = |shapes: &[ClippedShape]| -> Vec<String> {
+            texts(shapes).into_iter().map(|t| t.0).filter(|t| t.starts_with("antes")).collect()
+        };
+        // El chip «Editado» lleva su propio punto violeta.
+        let own = dots(&frame(&saved, MenuTab::Preset, None));
+
+        type Case = (MenuTab, &'static str, &'static str, fn(&mut VisualCfg));
+        let cases: [Case; 5] = [
+            (MenuTab::Preset, "tamaño", "antes 1.00", |v| v.staytrue_size = 1.5),
+            (MenuTab::Preset, "estilo", "antes logo", |v| v.staytrue_style = 3),
+            (MenuTab::Light, "contraste", "antes 1.00", |v| v.contrast = 1.4),
+            (MenuTab::Color, "Reflejar arriba a abajo", "antes no", |v| v.mirror_y = true),
+            (MenuTab::Color, "fondo", "antes", |v| v.background = [9, 9, 9]),
+        ];
+        for (tab, label, was, change) in cases {
+            let mut visual = saved.clone();
+            change(&mut visual);
+            let shapes = frame(&visual, tab, Some(Pos2::ZERO));
+            // Uno en el ajuste y otro en su sección.
+            assert_eq!(dots(&shapes), own + 2, "{label}");
+            assert!(before(&shapes).is_empty(), "{label}: solo con el puntero encima");
+            let at = texts(&shapes).into_iter().find(|t| t.0 == label).expect(label).1;
+            assert_eq!(before(&frame(&visual, tab, Some(at))), [was], "{label}");
+        }
+        assert_eq!(dots(&frame(&saved, MenuTab::Preset, Some(Pos2::ZERO))), own);
+    }
 }

@@ -1,5 +1,6 @@
 mod alchemy;
 mod ambience;
+mod fields;
 mod palette;
 pub mod wave;
 

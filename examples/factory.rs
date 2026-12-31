@@ -13,7 +13,9 @@ fn main() -> Result<()> {
     // Las de fábrica van primero y en el orden de los motores.
     let entries = preset::list(&preset::presets_dir());
     for (engine, entry) in VisualPreset::all().into_iter().zip(entries) {
-        let saved = entry.preset.params;
+        let mut saved = entry.preset.params;
+        // La foto que hayas puesto es tuya: de fábrica sigue el logo.
+        saved.image = VisualCfg::defaults_for(engine).image;
         if saved == VisualCfg::defaults_for(engine) {
             continue;
         }

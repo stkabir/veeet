@@ -20,6 +20,8 @@ pub enum Kind {
     Choice(U32, &'static [&'static str]),
     /// Botón que suma 1 al contador (rearma algo al azar).
     Bump(U32),
+    /// Vista previa de la imagen de la escena y botón para elegir otra.
+    Image,
 }
 
 /// Un control solo tiene efecto cuando `ok` es cierto; si no, se muestra
@@ -89,7 +91,7 @@ pub fn surprise(v: &mut VisualCfg, mut seed: u64) {
                 let value = *get(&mut fresh) as f32 + random() * span * 0.25;
                 *get(v) = (value.round() as u32).clamp(*range.start(), *range.end());
             }
-            Kind::Toggle(_) | Kind::Choice(..) | Kind::Bump(_) => {}
+            Kind::Toggle(_) | Kind::Choice(..) | Kind::Bump(_) | Kind::Image => {}
         }
     }
 }
@@ -107,7 +109,6 @@ pub fn scene(engine: VisualPreset) -> &'static Scene {
         P::XMarks => &XMARKS,
         P::Particles => &PARTICLES,
         P::Corona => &CORONA,
-        P::Spikes => &SPIKES,
         P::SphereBubble => &SPHERE_BUBBLE,
         P::SpherePulse => &SPHERE_PULSE,
         P::Gravity => &GRAVITY,
@@ -118,6 +119,34 @@ pub fn scene(engine: VisualPreset) -> &'static Scene {
         P::Rossler => &ROSSLER,
         P::Aizawa => &AIZAWA,
         P::Thomas => &THOMAS,
+        P::Tunnel => &TUNNEL,
+        P::Terrain => &TERRAIN,
+        P::Fireworks => &FIREWORKS,
+        P::Galaxy => &GALAXY,
+        P::Cymatics => &CYMATICS,
+        P::Metaballs => &METABALLS,
+        P::Aurora => &AURORA,
+        P::Fractal => &FRACTAL,
+        P::Ink => &INK,
+        P::Silk => &SILK,
+        P::Shapes => &SHAPES,
+        P::Flock => &FLOCK,
+        P::Spectrum => &SPECTRUM,
+        P::Spirograph => &SPIROGRAPH,
+        P::Bolts => &BOLTS,
+        P::Pipes => &PIPES,
+        P::StayTrue => &STAYTRUE,
+        P::Image => &IMAGE,
+        P::Flames => &FLAMES,
+        P::Leds => &LEDS,
+        P::Honeycomb => &HONEYCOMB,
+        P::PlenSpiral => &PLEN_SPIRAL,
+        P::PlenFlower => &PLEN_FLOWER,
+        P::PlenFountain => &PLEN_FOUNTAIN,
+        P::MeshBubble => &MESH_BUBBLE,
+        P::MeshPulse => &MESH_PULSE,
+        P::MeshSheet => &MESH_SHEET,
+        P::MeshShapes => &MESH_SHAPES,
     }
 }
 
@@ -181,20 +210,18 @@ macro_rules! choice {
 const SENSITIVITY: Item =
     f!("sensibilidad", sensitivity, r::SENSITIVITY, "Qué tanto se mueve la figura con el volumen.");
 const LINE_WIDTH: Item = f!("grosor", line_width, r::LINE_WIDTH, "Grosor de las líneas.");
-const SPHERE_DENSITY: Item = f!(
-    "densidad",
-    sphere_density,
-    r::SPHERE_DENSITY,
-    "Puntos que cubren la esfera: más densidad, red más fina. Con mucha densidad los enlaces se quitan solos para caber en el presupuesto."
-);
+const SPHERE_DENSITY: Item =
+    f!("densidad", sphere_density, r::SPHERE_DENSITY, "Cuántas partículas forman la esfera.");
 const SPHERE_SPEED: Item = f!(
     "giro",
     sphere_speed,
     r::SPHERE_SPEED,
     "Velocidad del giro de la esfera; negativo al revés."
 );
+const PLEN_SPIN: Item =
+    f!("giro", plen_spin, r::PLEN_SPIN, "Velocidad del giro y del humo; negativo al revés.");
 const POINT_SIZE: Item =
-    f!("grosor", particles_size, r::PARTICLES_SIZE, "Tamaño de cada punto de la esfera.");
+    f!("grosor", particles_size, r::PARTICLES_SIZE, "Tamaño de cada partícula de la esfera.");
 
 static WAVE: Scene = Scene {
     items: &[
@@ -362,6 +389,12 @@ static AMBIENCE: Scene = Scene {
             r::AMBIENCE_MORPH,
             "Cuánto cambia de forma el gas en cada beat."
         ),
+        f!(
+            "tinta",
+            ambience_ink,
+            r::AMBIENCE_INK,
+            "Cuánto se enrolla el gas en remolinos, como tinta en agua; 0 lo quita."
+        ),
     ],
 };
 
@@ -379,9 +412,18 @@ static SCOPE: Scene = Scene {
     ],
 };
 
+const NEEDS_SPIKES: When =
+    When { ok: |v| v.corona_shape == 1, why: "Solo en la forma espigas: el sol no usa líneas." };
+
 static CORONA: Scene = Scene {
     items: &[
         Item::Group("RAYOS"),
+        choice!(
+            "forma",
+            corona_shape,
+            &["sol", "espigas"],
+            "Sol son rayos triangulares con núcleo; espigas son líneas finas que giran más rápido con los graves."
+        ),
         int!("rayos", corona_rays, r::CORONA_RAYS, "Cantidad de rayos alrededor del núcleo."),
         f!(
             "giro",
@@ -395,6 +437,7 @@ static CORONA: Scene = Scene {
             r::CORONA_AMPLITUDE,
             "Qué tanto crecen los rayos con el espectro."
         ),
+        f!("grosor", line_width, r::LINE_WIDTH, "Grosor de las espigas.", NEEDS_SPIKES),
         SENSITIVITY,
         Item::Group("FOGONAZO"),
         f!(
@@ -407,32 +450,9 @@ static CORONA: Scene = Scene {
     ],
 };
 
-static SPIKES: Scene = Scene {
-    items: &[
-        Item::Group("RAYOS"),
-        int!("rayos", spike_rays, r::SPIKE_RAYS, "Cantidad de rayos alrededor del centro."),
-        f!(
-            "estiramiento",
-            spike_amplitude,
-            r::SPIKE_AMPLITUDE,
-            "Qué tanto crecen los rayos con el espectro."
-        ),
-        LINE_WIDTH,
-        SENSITIVITY,
-        Item::Group("GIRO"),
-        f!(
-            "giro",
-            spike_speed,
-            r::SPIKE_SPEED,
-            "Giro base de los rayos; los graves los aceleran (Bass Spin)."
-        ),
-        f!("estela", fx_trail, r::TRAIL, "Cuánto dura el rastro de los rayos."),
-    ],
-};
-
-/// La esfera en burbuja y en pulso: solo el pulso tiene meseta.
+/// La esfera en burbuja y en pulso: solo el pulso lanza chorros con punta.
 macro_rules! sphere {
-    ($name:ident $(, $tip:expr)?) => {
+    ($name:ident, $hint:literal $(, $tip:expr)?) => {
 static $name: Scene = Scene {
         items: &[
         Item::Group("ESFERA"),
@@ -463,22 +483,21 @@ static $name: Scene = Scene {
         POINT_SIZE,
         f!("estela", fx_trail, r::TRAIL, "Cuánto dura el rastro de la esfera."),
         Item::Hint(
-            "La superficie se reparte en zonas (cada una, una banda) y la red de puntos se estira donde suena cada golpe.",
+            $hint,
         ),
     ],
 };
     };
 }
 
-sphere!(SPHERE_BUBBLE);
+sphere!(
+    SPHERE_BUBBLE,
+    "Hilos de luz que corren por una burbuja; cada zona se hincha con su banda y el golpe la salpica y manda una ola."
+);
 sphere!(
     SPHERE_PULSE,
-    f!(
-        "ancho de punta",
-        sphere_tip,
-        r::SPHERE_TIP,
-        "Ancho de la meseta de la montaña; la falda nace del tamaño del parche y cada nivel se hace más pequeño hacia arriba."
-    )
+    "Un corazón de partículas: cada golpe las avienta desde el centro y la esfera las jala de vuelta.",
+    f!("ancho de punta", sphere_tip, r::SPHERE_TIP, "Ancho de la punta de cada chorro.")
 );
 
 static GRAVITY: Scene = Scene {
@@ -499,7 +518,7 @@ static GRAVITY: Scene = Scene {
             "altura del pico",
             sphere_bulge,
             r::SPHERE_BULGE,
-            "Qué tan alto sale cada pico al nacer: súbela para espinas pronunciadas."
+            "Qué tan lejos de la esfera nace cada pico."
         ),
         int!(
             "picos",
@@ -511,34 +530,35 @@ static GRAVITY: Scene = Scene {
             "jalón",
             pull_slide,
             r::PULL_SLIDE,
-            "Cuánto se desliza la superficie hacia cada pico: el jalón que arruga la red y la hace rebotar como jalea."
+            "Con cuánta fuerza atrae cada pico a las partículas."
         ),
         f!(
             "ancho de punta",
             sphere_tip,
             r::SPHERE_TIP,
-            "Qué tan aguda es cada pico: fina como espina o ancha como montaña."
+            "Cuánta superficie se desprende hacia cada pico: un hilo o medio lado."
         ),
         choice!(
             "textura",
             pull_texture,
-            &["red", "líquida"],
-            "Red es la retícula de enlaces y puntos; líquida rellena la superficie como una membrana lisa y brillante."
+            &["partículas", "líquida"],
+            "Partículas sueltas que orbitan cada pico, o una membrana lisa y brillante."
         ),
         f!("estela", fx_trail, r::TRAIL, "Cuánto dura el rastro de la esfera."),
         Item::Hint(
-            "Una esfera en una sola pieza que salta en cada golpe: nace un pico al azar, estira la superficie y jala a los puntos cercanos; el más fuerte inclina a la esfera entera.",
+            "Cada golpe abre un pico de gravedad: arranca partículas, las hace orbitar y al apagarse las deja caer de regreso.",
         ),
     ],
 };
 
-/// Los tres modos del Plenóptico; las barras no tienen grosor de línea.
+/// Las escenas del Plenóptico: comparten el humo y cada una suma lo suyo. Las
+/// barras no tienen grosor de línea.
 macro_rules! plenoptic {
-    ($name:ident, $hint:literal $(, $width:expr)?) => {
+    ($name:ident, $hint:literal $(, $own:expr)*) => {
 static $name: Scene = Scene {
     items: &[
         Item::Group("ESTILO"),
-        $($width,)?
+        $($own,)*
         SENSITIVITY,
         Item::Group("HUMO"),
         f!("estela", fx_trail, r::TRAIL, "El humo: cuánto tarda en apagarse el rastro."),
@@ -561,6 +581,27 @@ plenoptic!(
     LINE_WIDTH
 );
 plenoptic!(PLEN_BARS, "Barras de espectro espejadas, del centro a las puntas.");
+plenoptic!(
+    PLEN_SPIRAL,
+    "La onda se enrolla y el humo entra al centro; de vez en cuando un golpe cambia el sentido.",
+    int!("vueltas", plen_turns, r::PLEN_TURNS, "Cuántas vueltas da cada brazo de la espiral."),
+    PLEN_SPIN,
+    LINE_WIDTH
+);
+plenoptic!(
+    PLEN_FLOWER,
+    "Los graves abren los pétalos y el humo sale hacia afuera.",
+    int!("pétalos", plen_petals, r::PLEN_PETALS, "Cuántos pétalos tiene cada corona."),
+    PLEN_SPIN,
+    LINE_WIDTH
+);
+plenoptic!(
+    PLEN_FOUNTAIN,
+    "Cada chorro sube con su banda: graves al centro, agudos a los lados.",
+    int!("chorros", plen_jets, r::PLEN_JETS, "Cuántos chorros caen a cada lado."),
+    f!("altura", plen_height, r::PLEN_HEIGHT, "Qué tan alto suben los chorros."),
+    LINE_WIDTH
+);
 
 /// Los cuatro atractores comparten forma y cola; cambia su parámetro de caos.
 macro_rules! attractor {
@@ -666,30 +707,37 @@ static PARTICLES: Scene = Scene {
             "rejilla",
             particles_grid,
             r::PARTICLES_GRID,
-            "Puntos de la malla en el lado corto; más puntos hasta el tope del motor."
+            "Puntos de la malla en el lado corto; con enlaces topa antes que sin ellos."
+        ),
+        f!(
+            "inclinación",
+            particles_tilt,
+            r::PARTICLES_TILT,
+            "0 la ve de frente y 1 casi acostada."
+        ),
+        f!("grosor", particles_size, r::PARTICLES_SIZE, "Tamaño de cada punto y sus enlaces."),
+        f!(
+            "enlaces",
+            particles_links,
+            r::PARTICLES_LINKS,
+            "Líneas entre vecinos; en 0 quedan solo puntos y caben más."
+        ),
+        f!("estela", fx_trail, r::TRAIL, "Qué tan largo es el rastro de la malla."),
+        Item::Group("OLAS"),
+        f!(
+            "golpe",
+            particles_shock,
+            r::PARTICLES_SHOCK,
+            "Qué tan fuerte empuja la malla cada beat; 0 lo apaga."
         ),
         f!(
             "tensión",
             particles_tension,
             r::PARTICLES_TENSION,
-            "Qué tan fuerte regresa cada punto a su reposo."
+            "Más tensa se calma antes; floja deja olas largas."
         ),
-        f!("grosor", particles_size, r::PARTICLES_SIZE, "Tamaño de cada punto."),
-        f!(
-            "enlaces",
-            particles_links,
-            r::PARTICLES_LINKS,
-            "Líneas tenues entre vecinos; solo con mallas chicas."
-        ),
-        f!("estela", fx_trail, r::TRAIL, "Qué tan largo es el rastro de la malla."),
-        Item::Group("GOLPE"),
-        f!(
-            "onda de choque",
-            particles_shock,
-            r::PARTICLES_SHOCK,
-            "Fuerza con la que el golpe recorre la malla; 0 la apaga."
-        ),
-        Item::Hint("Los graves hinchan el centro y el golpe enciende la malla en onda."),
+        SENSITIVITY,
+        Item::Hint("Cada golpe cae en un punto distinto; las notas la hacen vibrar."),
     ],
 };
 
@@ -758,8 +806,679 @@ static WINDMILL: Scene = Scene {
             r::WINDMILL_BLUR,
             "Qué tanto se esparce la nube que dejan las aspas."
         ),
+        f!(
+            "tinta",
+            windmill_ink,
+            r::WINDMILL_INK,
+            "Cuánto se enrolla la nube en remolinos, como tinta en agua; 0 lo quita."
+        ),
         f!(3 "amplitud de la onda", windmill_amplitude, r::WINDMILL_AMPLITUDE, "Qué tanto ondulan las aspas con el audio."),
         SENSITIVITY,
+    ],
+};
+
+static TUNNEL: Scene = Scene {
+    items: &[
+        Item::Group("VUELO"),
+        f!(
+            "velocidad",
+            tunnel_speed,
+            r::TUNNEL_SPEED,
+            "Qué tan rápido avanzas; los graves y los golpes aceleran."
+        ),
+        int!(
+            "lados",
+            tunnel_sides,
+            r::TUNNEL_SIDES,
+            "Lados de cada anillo: 4 es cuadrado, 6 hexágono y muchos lo hacen redondo."
+        ),
+        f!("curvas", tunnel_curve, r::TUNNEL_CURVE, "Qué tanto serpentea el camino; 0 es recto."),
+        LINE_WIDTH,
+        SENSITIVITY,
+        f!("estela", fx_trail, r::TRAIL, "Cuánto dura el rastro antes de apagarse."),
+    ],
+};
+
+static TERRAIN: Scene = Scene {
+    items: &[
+        Item::Group("VALLE"),
+        f!("velocidad", terrain_speed, r::TERRAIN_SPEED, "Qué tan rápido avanzas por el valle."),
+        f!(
+            "altura",
+            terrain_height,
+            r::TERRAIN_HEIGHT,
+            "Qué tan altas son las montañas que levanta el espectro."
+        ),
+        toggle!(
+            "Sol en el horizonte",
+            terrain_sun,
+            "Muestra el sol a rayas que late con los graves."
+        ),
+        LINE_WIDTH,
+        SENSITIVITY,
+    ],
+};
+
+static FIREWORKS: Scene = Scene {
+    items: &[
+        Item::Group("ESTALLIDOS"),
+        int!(
+            "chispas",
+            fireworks_sparks,
+            r::FIREWORKS_SPARKS,
+            "Cuántas chispas suelta cada estallido."
+        ),
+        f!(
+            "tamaño",
+            fireworks_size,
+            r::FIREWORKS_SIZE,
+            "Qué tan lejos llegan las chispas; el golpe más fuerte abre más."
+        ),
+        f!(
+            "gravedad",
+            fireworks_gravity,
+            r::FIREWORKS_GRAVITY,
+            "Qué tan rápido caen las chispas; 0 las deja flotando."
+        ),
+        f!(
+            "tamaño del punto",
+            particles_size,
+            r::PARTICLES_SIZE,
+            "Qué tan grande es cada punto de luz."
+        ),
+        f!("estela", fx_trail, r::TRAIL, "Cuánto dura el rastro antes de apagarse."),
+    ],
+};
+
+static GALAXY: Scene = Scene {
+    items: &[
+        Item::Group("GALAXIA"),
+        int!("estrellas", galaxy_stars, r::GALAXY_STARS, "Cuántas estrellas forman la galaxia."),
+        int!("brazos", galaxy_arms, r::GALAXY_ARMS, "Cuántos brazos tiene la espiral."),
+        f!(
+            "enrollado",
+            galaxy_twist,
+            r::GALAXY_TWIST,
+            "Qué tan enrollados van los brazos; 0 los deja rectos."
+        ),
+        f!("giro", galaxy_speed, r::GALAXY_SPEED, "Velocidad de giro; negativo al revés."),
+        f!("inclinación", galaxy_tilt, r::GALAXY_TILT, "0 la ve de canto y 1 de frente."),
+        f!(
+            "tamaño del punto",
+            particles_size,
+            r::PARTICLES_SIZE,
+            "Qué tan grande es cada punto de luz."
+        ),
+        SENSITIVITY,
+        f!("estela", fx_trail, r::TRAIL, "Cuánto dura el rastro antes de apagarse."),
+    ],
+};
+
+static CYMATICS: Scene = Scene {
+    items: &[
+        Item::Group("PLACA"),
+        choice!(
+            "cambio",
+            cymatics_mode,
+            &["figuras", "al azar", "continuo"],
+            "Figuras: 14 clásicas según la nota. Al azar: cada golpe arma una nueva. Continuo: la forma cambia sin parar con las notas."
+        ),
+        int!(
+            "granos",
+            cymatics_grains,
+            r::CYMATICS_GRAINS,
+            "Cuántos granos de arena hay en la placa."
+        ),
+        f!(
+            "detalle",
+            cymatics_detail,
+            r::CYMATICS_DETAIL,
+            "Más detalle hace figuras más finas y repetidas."
+        ),
+        f!(
+            "vibración",
+            cymatics_shake,
+            r::CYMATICS_SHAKE,
+            "Cuánto salta la arena con el volumen y los golpes."
+        ),
+        f!(
+            "tamaño del punto",
+            particles_size,
+            r::PARTICLES_SIZE,
+            "Qué tan grande es cada punto de luz."
+        ),
+        SENSITIVITY,
+        f!("estela", fx_trail, r::TRAIL, "Cuánto dura el rastro antes de apagarse."),
+    ],
+};
+
+static METABALLS: Scene = Scene {
+    items: &[
+        Item::Group("GOTAS"),
+        int!(
+            "gotas",
+            metaballs_count,
+            r::METABALLS_COUNT,
+            "Cuántas gotas hay; cada una sigue una banda."
+        ),
+        f!(
+            "tamaño",
+            metaballs_size,
+            r::METABALLS_SIZE,
+            "Qué tan grandes son; más grandes se funden más."
+        ),
+        f!("velocidad", metaballs_speed, r::METABALLS_SPEED, "Qué tan rápido flotan."),
+        SENSITIVITY,
+    ],
+};
+
+static AURORA: Scene = Scene {
+    items: &[
+        Item::Group("CORTINAS"),
+        f!("velocidad", aurora_speed, r::AURORA_SPEED, "Qué tan rápido ondulan las cortinas."),
+        f!("altura", aurora_height, r::AURORA_HEIGHT, "Qué tan alto suben los rayos."),
+        int!(
+            "cortinas",
+            aurora_curtains,
+            r::AURORA_CURTAINS,
+            "Cuántas cortinas de luz hay, una detrás de otra."
+        ),
+        SENSITIVITY,
+    ],
+};
+
+static FRACTAL: Scene = Scene {
+    items: &[
+        Item::Group("FIGURA"),
+        f!("velocidad", fractal_speed, r::FRACTAL_SPEED, "Qué tan rápido se transforma la figura."),
+        f!(
+            "zoom",
+            fractal_zoom,
+            r::FRACTAL_ZOOM,
+            "Qué tan cerca se ve; el golpe acerca un poco más."
+        ),
+        int!(
+            "detalle",
+            fractal_detail,
+            r::FRACTAL_DETAIL,
+            "Más detalle dibuja hilos más finos y pide más a la tarjeta gráfica."
+        ),
+        SENSITIVITY,
+    ],
+};
+
+static INK: Scene = Scene {
+    items: &[
+        Item::Group("FLUIDO"),
+        f!("corriente", ink_flow, r::INK_FLOW, "Qué tan rápido se mueve el fluido."),
+        f!(
+            "remolinos",
+            ink_swirl,
+            r::INK_SWIRL,
+            "Qué tanto se enrolla la tinta; el golpe los aviva."
+        ),
+        int!(
+            "chorros",
+            ink_jets,
+            r::INK_JETS,
+            "Cuántos chorros sueltan tinta; cada uno sigue un grupo de bandas."
+        ),
+        SENSITIVITY,
+        f!("estela", fx_trail, r::TRAIL, "Cuánto dura el rastro antes de apagarse."),
+    ],
+};
+
+static SILK: Scene = Scene {
+    items: &[
+        Item::Group("HILOS"),
+        int!("hilos", silk_threads, r::SILK_THREADS, "Cuántos hilos de luz hay."),
+        f!("velocidad", silk_speed, r::SILK_SPEED, "Qué tan rápido corren."),
+        f!("curvas", silk_curl, r::SILK_CURL, "Más hace corrientes chicas y cerradas."),
+        f!(
+            "estallido",
+            silk_burst,
+            r::SILK_BURST,
+            "Con cuánta fuerza los revienta cada golpe; 0 lo apaga."
+        ),
+        f!("grosor", particles_size, r::PARTICLES_SIZE, "Grosor de cada hilo."),
+        SENSITIVITY,
+        f!("estela", fx_trail, r::TRAIL, "Cuánto dura el rastro antes de apagarse."),
+    ],
+};
+
+static SHAPES: Scene = Scene {
+    items: &[
+        Item::Group("FIGURA"),
+        int!("puntos", shapes_points, r::SHAPES_POINTS, "Cuántos puntos arman la figura."),
+        f!("giro", shapes_spin, r::SHAPES_SPIN, "Velocidad de giro; negativo al revés."),
+        f!(@ "tiempo por figura", shapes_hold, r::SHAPES_HOLD, fmt_secs,
+            "Lo mínimo que dura cada figura; cambia en el golpe siguiente."),
+        f!(
+            "dispersión",
+            shapes_scatter,
+            r::SHAPES_SCATTER,
+            "Qué tan lejos vuelan los puntos al cambiar de figura."
+        ),
+        f!(
+            "tamaño del punto",
+            particles_size,
+            r::PARTICLES_SIZE,
+            "Qué tan grande es cada punto de luz."
+        ),
+        SENSITIVITY,
+        f!("estela", fx_trail, r::TRAIL, "Cuánto dura el rastro antes de apagarse."),
+    ],
+};
+
+static FLOCK: Scene = Scene {
+    items: &[
+        Item::Group("PARVADA"),
+        int!("pájaros", flock_birds, r::FLOCK_BIRDS, "Cuántos pájaros vuelan."),
+        f!("velocidad", flock_speed, r::FLOCK_SPEED, "Qué tan rápido vuelan; los graves aceleran."),
+        f!(
+            "unión",
+            flock_cohesion,
+            r::FLOCK_COHESION,
+            "Qué tan junta vuela la parvada; el volumen la junta más."
+        ),
+        f!(
+            "susto",
+            flock_scare,
+            r::FLOCK_SCARE,
+            "Con cuánta fuerza los espanta cada golpe; 0 lo apaga."
+        ),
+        f!("tamaño", particles_size, r::PARTICLES_SIZE, "Qué tan grande es cada pájaro."),
+        SENSITIVITY,
+        f!("estela", fx_trail, r::TRAIL, "Cuánto dura el rastro antes de apagarse."),
+    ],
+};
+
+const BARS_OR_DOTS: When =
+    When { ok: |v| v.spectrum_shape < 2, why: "La separación es para barras y puntos." };
+const LINE_OR_FILL: When =
+    When { ok: |v| v.spectrum_shape >= 2, why: "El grosor es para línea y relleno." };
+const IN_CIRCLE: When =
+    When { ok: |v| v.spectrum_layout == 2, why: "El giro es para el acomodo en círculo." };
+const OUTLINED: When =
+    When { ok: |v| matches!(v.staytrue_style, 2 | 3), why: "El grosor es para contorno y ondas." };
+
+static SPECTRUM: Scene = Scene {
+    items: &[
+        Item::Group("FORMA"),
+        choice!(
+            "forma",
+            spectrum_shape,
+            &["barras", "puntos", "línea", "relleno"],
+            "Cómo se dibuja cada banda."
+        ),
+        choice!(
+            "acomodo",
+            spectrum_layout,
+            &["recta", "al centro", "círculo"],
+            "En recta van de graves a agudos; al centro y en círculo se repiten en espejo."
+        ),
+        int!("cantidad", spectrum_bars, r::SPECTRUM_BARS, "Cuántas bandas se dibujan."),
+        f!("alto", spectrum_height, r::SPECTRUM_HEIGHT, "Qué tan alto llega una banda al máximo."),
+        f!(
+            "separación",
+            spectrum_gap,
+            r::SPECTRUM_GAP,
+            "Hueco entre barras o puntos.",
+            BARS_OR_DOTS
+        ),
+        f!("grosor", line_width, r::LINE_WIDTH, "Grosor de la línea.", LINE_OR_FILL),
+        toggle!("Espejo", spectrum_mirror, "Dibuja las bandas también hacia el otro lado."),
+        Item::Group("MOVIMIENTO"),
+        toggle!(
+            "Picos que caen",
+            spectrum_peaks,
+            "Marca lo más alto que llegó cada banda y lo deja caer despacio."
+        ),
+        f!(
+            "giro",
+            spectrum_spin,
+            r::SPECTRUM_SPIN,
+            "Velocidad de giro del círculo; negativo al revés.",
+            IN_CIRCLE
+        ),
+        SENSITIVITY,
+    ],
+};
+
+static LEDS: Scene = Scene {
+    items: &[
+        Item::Group("APARATO"),
+        int!("columnas", spectrum_bars, r::SPECTRUM_BARS, "Cuántas bandas se dibujan."),
+        int!("segmentos", leds_rows, r::LEDS_ROWS, "Cuántas luces tiene cada columna."),
+        f!("alto", spectrum_height, r::SPECTRUM_HEIGHT, "Qué tan alto es el ecualizador."),
+        f!("separación", spectrum_gap, r::SPECTRUM_GAP, "Hueco entre una luz y otra."),
+        Item::Group("MOVIMIENTO"),
+        toggle!(
+            "Picos que caen",
+            spectrum_peaks,
+            "Deja prendida la luz más alta que tocó cada banda y la baja despacio."
+        ),
+        SENSITIVITY,
+        Item::Hint(
+            "Con colores propios: el primero abajo, el segundo en medio y el tercero arriba.",
+        ),
+    ],
+};
+
+static FLAMES: Scene = Scene {
+    items: &[
+        Item::Group("LLAMAS"),
+        int!("cantidad", spectrum_bars, r::SPECTRUM_BARS, "Cuántas llamas hay, una por banda."),
+        f!("alto", spectrum_height, r::SPECTRUM_HEIGHT, "Qué tan alto llega una llama al máximo."),
+        f!("ondulación", flames_sway, r::FLAMES_SWAY, "Cuánto se doblan las llamas y su estela."),
+        SENSITIVITY,
+        Item::Group("AIRE"),
+        f!("subida", flames_rise, r::FLAMES_RISE, "Qué tan rápido sube el fuego que se desprende."),
+        f!("estela", fx_trail, r::TRAIL, "Cuánto tarda en apagarse lo que sube."),
+        f!("chispas", flames_sparks, r::FLAMES_SPARKS, "Cuántas suelta cada golpe; 0 las quita."),
+    ],
+};
+
+static HONEYCOMB: Scene = Scene {
+    items: &[
+        Item::Group("PANAL"),
+        int!(
+            "vueltas",
+            honeycomb_rings,
+            r::HONEYCOMB_RINGS,
+            "Cuántas vueltas de columnas rodean a la del centro."
+        ),
+        f!("alto", spectrum_height, r::SPECTRUM_HEIGHT, "Qué tan alto sube una columna al máximo."),
+        f!("separación", spectrum_gap, r::SPECTRUM_GAP, "Hueco entre columnas."),
+        f!(
+            "inclinación",
+            honeycomb_tilt,
+            r::HONEYCOMB_TILT,
+            "Desde dónde se ve: 0 casi de lado, 1 casi desde arriba."
+        ),
+        Item::Group("MOVIMIENTO"),
+        f!(
+            "giro",
+            honeycomb_spin,
+            r::HONEYCOMB_SPIN,
+            "Velocidad de giro del panal; negativo al revés."
+        ),
+        f!(
+            "ola",
+            honeycomb_wave,
+            r::HONEYCOMB_WAVE,
+            "Alto de la ola que manda cada golpe; 0 la quita."
+        ),
+        SENSITIVITY,
+    ],
+};
+
+static SPIROGRAPH: Scene = Scene {
+    items: &[
+        Item::Group("FIGURA"),
+        choice!(
+            "figura",
+            spirograph_figure,
+            &["engranes", "péndulos"],
+            "Engranes: un círculo que rueda dentro de otro. Péndulos: curvas que se bordan entre sí."
+        ),
+        int!("pétalos", spirograph_petals, r::SPIROGRAPH_PETALS, "Cuántas puntas tiene la figura."),
+        f!(
+            "proporción",
+            spirograph_ratio,
+            r::SPIROGRAPH_RATIO,
+            "Qué tan abiertas son las puntas; más alto las vuelve rizos."
+        ),
+        f!(
+            "desfase",
+            spirograph_offset,
+            r::SPIROGRAPH_OFFSET,
+            "Separación entre un trazo y el siguiente; 0 deja uno solo."
+        ),
+        LINE_WIDTH,
+        Item::Group("MOVIMIENTO"),
+        f!(
+            "velocidad",
+            spirograph_speed,
+            r::SPIROGRAPH_SPEED,
+            "Qué tan rápido corre la punta que dibuja."
+        ),
+        toggle!(
+            "Cambiar con el golpe",
+            spirograph_change,
+            "El golpe la transforma en otra figura parecida."
+        ),
+        SENSITIVITY,
+        f!("estela", fx_trail, r::TRAIL, "Cuánto dura el rastro antes de apagarse."),
+    ],
+};
+
+static BOLTS: Scene = Scene {
+    items: &[
+        Item::Group("RAYOS"),
+        choice!(
+            "origen",
+            bolts_origin,
+            &["arriba", "centro", "lados"],
+            "De dónde salen los rayos."
+        ),
+        int!("ramas", bolts_branches, r::BOLTS_BRANCHES, "Cuántas ramas saca cada rayo."),
+        f!("quiebre", bolts_jag, r::BOLTS_JAG, "Qué tan quebrado va el camino."),
+        f!(@ "duración", bolts_life, r::BOLTS_LIFE, fmt_secs, "Cuánto tarda en apagarse."),
+        f!(
+            "chispas",
+            bolts_sparks,
+            r::BOLTS_SPARKS,
+            "Cuántas chispas sueltan; los agudos sacan más."
+        ),
+        LINE_WIDTH,
+        SENSITIVITY,
+        f!("estela", fx_trail, r::TRAIL, "Cuánto dura el rastro antes de apagarse."),
+    ],
+};
+
+static PIPES: Scene = Scene {
+    items: &[
+        Item::Group("TUBOS"),
+        int!("tubos", pipes_count, r::PIPES_COUNT, "Cuántos crecen a la vez."),
+        f!("grosor", pipes_size, r::PIPES_SIZE, "Qué tan gruesos son."),
+        choice!(
+            "uniones",
+            pipes_joints,
+            &["codos", "esferas", "mixtas"],
+            "Qué lleva cada vuelta: un codo, una esfera o de las dos."
+        ),
+        f!(
+            "llenado",
+            pipes_fill,
+            r::PIPES_FILL,
+            "Qué tanto se llena el laberinto antes de volver a empezar."
+        ),
+        Item::Group("MOVIMIENTO"),
+        f!(
+            "velocidad",
+            pipes_speed,
+            r::PIPES_SPEED,
+            "Qué tan rápido crecen; los golpes los empujan."
+        ),
+        f!(
+            "giro",
+            pipes_spin,
+            r::PIPES_SPIN,
+            "Velocidad con la que gira la cámara; negativo al revés."
+        ),
+        SENSITIVITY,
+    ],
+};
+
+static STAYTRUE: Scene = Scene {
+    items: &[
+        Item::Group("LOGO"),
+        choice!(
+            "estilo",
+            staytrue_style,
+            &["logo", "barras", "contorno", "ondas", "partículas"],
+            "Entero, con barras del espectro, con contornos que crecen adentro como una gota en el agua, con ondas que salen de su orilla o hecho de puntos."
+        ),
+        f!("tamaño", staytrue_size, r::STAYTRUE_SIZE, "Qué tan grande es el logo."),
+        f!(
+            "golpe",
+            staytrue_flap,
+            r::STAYTRUE_FLAP,
+            "Cuánto se abre la cuña y se separan las tablas con cada golpe; en contorno y ondas, también cuánto se enciende la ola."
+        ),
+        f!("grosor", line_width, r::LINE_WIDTH, "Grosor de las líneas.", OUTLINED),
+        Item::Group("ONDAS"),
+        f!(
+            "fuerza",
+            staytrue_waves,
+            r::STAYTRUE_WAVES,
+            "Cuánto se marcan las ondas que salen del logo; 0 las apaga."
+        ),
+        f!(
+            "velocidad",
+            staytrue_speed,
+            r::STAYTRUE_SPEED,
+            "Qué tan rápido viajan hacia la orilla."
+        ),
+        SENSITIVITY,
+        Item::Hint(
+            "Con colores personalizados: el 1 es el lado izquierdo, el 2 el derecho y el 3 la cuña.",
+        ),
+    ],
+};
+
+/// Las mallas: comparten acabado, detalle y grosor; cada una suma lo suyo.
+macro_rules! mesh {
+    ($name:ident, $hint:literal, $($own:expr),* $(,)?) => {
+static $name: Scene = Scene {
+    items: &[
+        Item::Group("MALLA"),
+        choice!(
+            "acabado",
+            mesh_style,
+            &["alambre", "sólida", "facetas"],
+            "Alambre: se ve a través. Sólida: lo de enfrente tapa lo de atrás. Facetas: caras con luz."
+        ),
+        int!("detalle", mesh_detail, r::MESH_DETAIL, "Qué tan fina es la malla."),
+        LINE_WIDTH,
+        SENSITIVITY,
+        $($own,)*
+        Item::Hint($hint),
+    ],
+};
+    };
+}
+
+const MESH_ZONES: Item = int!(
+    "zonas",
+    sphere_rings,
+    r::SPHERE_RINGS,
+    "En cuántas zonas se reparte la malla; a cada una la mueve una banda."
+);
+const MESH_BULGE: Item =
+    f!("hinchazón", sphere_bulge, r::SPHERE_BULGE, "Cuánto se levanta cada zona con su banda.");
+const MESH_SPIN: Item =
+    f!("giro", sphere_speed, r::SPHERE_SPEED, "Velocidad de giro; negativo al revés.");
+const MESH_SHUFFLE: Item = Item::Row(Row {
+    label: "barajar zonas",
+    key: "sphere_shuffle",
+    kind: Kind::Bump(|v| &mut v.sphere_shuffle),
+    desc: "Reparte de nuevo las zonas y sus bandas al azar.",
+    when: None,
+});
+
+mesh!(
+    MESH_BUBBLE,
+    "Cada golpe jala un punto y la ola recorre toda la esfera.",
+    Item::Group("MOVIMIENTO"),
+    MESH_SPIN,
+    MESH_ZONES,
+    MESH_BULGE,
+    MESH_SHUFFLE,
+);
+mesh!(
+    MESH_PULSE,
+    "El golpe avienta los paneles y deja ver el corazón. El detalle topa en 16.",
+    Item::Group("MOVIMIENTO"),
+    MESH_SPIN,
+    MESH_ZONES,
+    MESH_BULGE,
+    f!("ancho de punta", sphere_tip, r::SPHERE_TIP, "Ancho de la punta de cada montaña."),
+    MESH_SHUFFLE,
+);
+mesh!(
+    MESH_SHEET,
+    "Cada golpe estalla en un punto distinto; las notas son pesos que jalan las líneas.",
+    f!("inclinación", particles_tilt, r::PARTICLES_TILT, "0 la ve de frente y 1 casi acostada."),
+    Item::Group("ESTIRÓN"),
+    f!(
+        "golpe",
+        particles_shock,
+        r::PARTICLES_SHOCK,
+        "Con cuánta fuerza la abre cada golpe; 0 lo apaga."
+    ),
+    f!(
+        "tensión",
+        particles_tension,
+        r::PARTICLES_TENSION,
+        "Más tensa se calma antes; floja se estira más."
+    ),
+);
+mesh!(
+    MESH_SHAPES,
+    "Esfera, dona, cubo, nudo, diamante, disco, cinta y estrella, con la misma malla.",
+    Item::Group("FIGURA"),
+    f!("giro", shapes_spin, r::SHAPES_SPIN, "Velocidad de giro; negativo al revés."),
+    f!(@ "tiempo por figura", shapes_hold, r::SHAPES_HOLD, fmt_secs,
+        "Lo mínimo que dura cada figura; cambia en el golpe siguiente."),
+    f!(
+        "sacudida",
+        shapes_scatter,
+        r::SHAPES_SCATTER,
+        "Cuánto se infla y se retuerce al cambiar de figura."
+    ),
+);
+
+static IMAGE: Scene = Scene {
+    items: &[
+        Item::Group("IMAGEN"),
+        Item::Row(Row {
+            label: "imagen",
+            key: "image",
+            kind: Kind::Image,
+            desc: "Elige un PNG, JPG o WebP, o suéltalo en la ventana. Se guarda dentro de la escena.",
+            when: None,
+        }),
+        int!(
+            "puntos",
+            image_points,
+            r::IMAGE_POINTS,
+            "Cuántos puntos la forman; más puntos, más detalle."
+        ),
+        f!("tamaño", image_size, r::IMAGE_SIZE, "Qué tan grande se ve."),
+        f!(
+            "tamaño del punto",
+            particles_size,
+            r::PARTICLES_SIZE,
+            "Qué tan grande es cada punto de luz."
+        ),
+        choice!(
+            "colores",
+            image_colors,
+            &["de la imagen", "paleta"],
+            "Los de la imagen, o la paleta de la pestaña Color."
+        ),
+        Item::Group("MOVIMIENTO"),
+        choice!(
+            "efecto",
+            image_effect,
+            &["onda", "explosión", "profundidad"],
+            "Onda: la recorren anillos de sonido. Explosión: cada golpe la rompe. Profundidad: lo claro sale hacia ti."
+        ),
+        f!("dispersión", image_scatter, r::IMAGE_SCATTER, "Qué tan lejos se mueven los puntos."),
+        SENSITIVITY,
+        f!("estela", fx_trail, r::TRAIL, "Cuánto dura el rastro antes de apagarse."),
     ],
 };
 

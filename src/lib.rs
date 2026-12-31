@@ -7,6 +7,7 @@
 
 // Núcleo: lo que pinta escenas. Sin dependencias de Windows.
 pub mod audio;
+pub mod picture;
 pub mod preset;
 pub mod render;
 pub mod visual;
@@ -35,7 +36,7 @@ pub mod viz {
     pub use crate::preset;
     pub use crate::render;
     pub use crate::render::wave::{SceneInput, WaveCallback, WaveRenderer};
-    pub use crate::visual::{VisualCfg, VisualPreset};
+    pub use crate::visual::{SceneGroup, VisualCfg, VisualPreset};
     /// La versión de egui-wgpu con la que se compila el render: quien lo
     /// use debe compartirla.
     pub use eframe::egui_wgpu;

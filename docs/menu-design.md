@@ -22,7 +22,7 @@ pantalla completa, sale de ella.
 
 ## Un solo menú
 
-Todos los menús usan `src/ui/menu.rs`: el rápido, la rejilla de escenas,
+Todos los menús usan `src/ui/menu.rs`: el rápido, el selector de escenas,
 «Restablecer» y el ⋯ de cada preset.
 
 - El glifo va al frente y, a la derecha, lo elegido, para leerlo sin abrirlo.
@@ -71,5 +71,8 @@ Los radios son de 6 px en controles, 12 px en menús y 18 px en el panel.
   se hace clic para escribir el número.
 - **Interruptor**: pista de 30 × 16 px con animación de 120 ms. Reemplaza a las
   casillas.
+- **Cambio sin guardar**: punto violeta de 6 px junto a la etiqueta de cada ajuste
+  distinto de lo guardado, y en el chip de su sección. Al pasar el puntero sobre el
+  control aparece a un lado lo que valía («antes 1.50»; en los colores, una muestra).
 - **Chips de preset**: los iconos se dibujan con la misma lógica que el visualizador:
   onda, rejilla LED, y radios con contorno.

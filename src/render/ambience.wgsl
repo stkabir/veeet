@@ -17,13 +17,16 @@ struct AmbienceParams {
     brightness: f32,
     density: f32,
     warp: f32,
-    _p0: f32,
+    ink: f32,
     color_a: vec4f,
     color_b: vec4f,
     color_c: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> amb: AmbienceParams;
+// Cuánto arrastró el fluido el gas de cada punto (`fs_ink_map`).
+@group(1) @binding(0) var ink_tex: texture_2d<f32>;
+@group(1) @binding(1) var ink_samp: sampler;
 
 // Hash entero (estilo PCG) sobre la celda: estable con coordenadas grandes,
 // a diferencia de fract(sin(x)·k), que en f32 produce bloques.
@@ -96,7 +99,8 @@ fn fs_ambience(input: FullscreenOut) -> @location(0) vec4f {
     let m = amb.morph;
     // Pulso: el beat acerca la cámara un instante.
     let zoom = 1.0 - 0.10 * amb.beat;
-    var p = (input.uv - 0.5) * vec2f(aspect, 1.0) * amb.scale * 2.0 * zoom;
+    let dragged = textureSampleLevel(ink_tex, ink_samp, input.uv, 0.0).xy * amb.ink;
+    var p = (input.uv + dragged - 0.5) * vec2f(aspect, 1.0) * amb.scale * 2.0 * zoom;
     p = rot(p, t * 0.03 + 0.15 * sin(m * 0.21));
 
     let q = vec2f(

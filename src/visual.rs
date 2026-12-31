@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
+use crate::picture::ImageData;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VisualPreset {
@@ -46,12 +48,12 @@ pub enum VisualPreset {
     XMarks,
     /// Partículas que siguen un campo de flujo y estallan en el beat.
     Particles,
-    /// Rayos desde el centro que laten con las bandas del espectro; en cada
-    /// golpe un fogonazo empuja la estela hacia afuera.
+    /// Rayos desde el centro que laten con las bandas del espectro. Dos formas
+    /// (`corona_shape`): sol, con fogonazo en cada golpe, y espigas, que giran
+    /// con los graves (estilo Spikes/Bass Spin de WMP). Las escenas guardadas
+    /// como `spikes` cargan como esta.
+    #[serde(alias = "spikes")]
     Corona,
-    /// Rayos desde el centro que giran con los graves (estilo Spikes/Bass
-    /// Spin de WMP).
-    Spikes,
     /// Esfera lat/long que se deforma con el espectro: la mezcla pareja de
     /// siempre. Las escenas guardadas como `sphere` cargan como esta.
     #[serde(alias = "sphere")]
@@ -81,33 +83,118 @@ pub enum VisualPreset {
     Aizawa,
     /// Atractor de Thomas: senos entrelazados, giro lento y sinuoso.
     Thomas,
+    /// Vuelo por un túnel de anillos que ondulan con el espectro.
+    Tunnel,
+    /// Valle de alambre con montañas de espectro y un sol a rayas.
+    Terrain,
+    /// Cohetes que estallan en cada golpe.
+    Fireworks,
+    /// Galaxia espiral: graves en el núcleo, agudos en la orilla.
+    Galaxy,
+    /// Arena que dibuja figuras de Chladni según la nota que domina.
+    Cymatics,
+    /// Gotas líquidas que se funden y separan, una por banda.
+    Metaballs,
+    /// Cortinas de aurora boreal sobre un cielo con estrellas.
+    Aurora,
+    /// Conjunto de Julia que se transforma sin parar.
+    Fractal,
+    /// Tinta que fluye arrastrada por remolinos; cada golpe suelta una gota.
+    Ink,
+    /// Hilos de luz que siguen corrientes dobladas por las notas.
+    Silk,
+    /// Nube de puntos que arma una figura en 3D distinta en cada golpe.
+    Shapes,
+    /// Bandada que vuela junta; el golpe la espanta.
+    Flock,
+    /// Las bandas como barras, puntos, línea o relleno, en recta o en círculo.
+    Spectrum,
+    /// Curva de engranes o péndulos que se dibuja en vivo; el golpe la cambia.
+    Spirograph,
+    /// Relámpagos ramificados en cada golpe.
+    Bolts,
+    /// Laberinto de tubos en 3D, como el protector de pantalla de Windows.
+    Pipes,
+    /// El logo de Stay True late y manda ondas con la silueta de su cuña.
+    #[serde(rename = "staytrue")]
+    StayTrue,
+    /// Una foto o un logo hechos de puntos de luz.
+    Image,
+    /// Una llama por banda; el golpe suelta chispas.
+    Flames,
+    /// Ecualizador de segmentos verde, ámbar y rojo.
+    Leds,
+    /// Panal de columnas hexagonales en 3D; el golpe manda una ola.
+    Honeycomb,
+    /// Plenóptico: la onda enrollada en espiral, con humo que entra al centro.
+    PlenSpiral,
+    /// Plenóptico: la onda en pétalos que abren con los graves.
+    PlenFlower,
+    /// Plenóptico: chorros de onda que suben y caen a los lados.
+    PlenFountain,
+    /// Malla: esfera de gelatina; el golpe manda una ola por sus líneas.
+    MeshBubble,
+    /// Malla: coraza de paneles que el golpe avienta alrededor de un corazón.
+    MeshPulse,
+    /// Malla: red tensa que se estira en 3D con golpes y notas.
+    MeshSheet,
+    /// Malla: una superficie que cambia de figura en el golpe.
+    MeshShapes,
 }
 
 impl VisualPreset {
-    /// Todos los motores, en el orden de la galería (el mismo de [`ENGINES`]).
-    pub fn all() -> [Self; 21] {
+    /// Todos los motores, en el orden de la galería: grupo por grupo
+    /// ([`SceneGroup`]). No es el orden del enum.
+    pub fn all() -> [Self; 48] {
         [
             Self::WavyForm3,
             Self::WaveRing,
-            Self::Alchemy,
-            Self::Ambience,
             Self::Scope,
+            Self::Spirograph,
+            Self::Spectrum,
+            Self::Leds,
+            Self::Flames,
+            Self::Honeycomb,
+            Self::PlenBars,
+            Self::Alchemy,
             Self::Niagara,
             Self::Windmill,
             Self::XMarks,
-            Self::Particles,
-            Self::Corona,
-            Self::Spikes,
+            Self::Pipes,
+            Self::Ambience,
+            Self::Metaballs,
+            Self::Ink,
+            Self::Silk,
             Self::SphereBubble,
             Self::SpherePulse,
             Self::Gravity,
             Self::PlenCircles,
             Self::PlenLines,
-            Self::PlenBars,
+            Self::PlenSpiral,
+            Self::PlenFlower,
+            Self::PlenFountain,
             Self::Lorenz,
             Self::Rossler,
             Self::Aizawa,
             Self::Thomas,
+            Self::Particles,
+            Self::Cymatics,
+            Self::Shapes,
+            Self::Flock,
+            Self::Image,
+            Self::MeshBubble,
+            Self::MeshPulse,
+            Self::MeshSheet,
+            Self::MeshShapes,
+            Self::Corona,
+            Self::Fireworks,
+            Self::Galaxy,
+            Self::Aurora,
+            Self::Bolts,
+            Self::Tunnel,
+            Self::Terrain,
+            Self::Fractal,
+            Self::StayTrue,
         ]
     }
 
@@ -124,6 +211,11 @@ impl VisualPreset {
     /// Nombre visible del motor y de su preset de fábrica.
     pub fn name(self) -> &'static str {
         self.info().name
+    }
+
+    /// Grupo del menú donde va.
+    pub fn group(self) -> SceneGroup {
+        self.info().group
     }
 
     /// Motor por clave o alias (variable `VEEET_PRESET`).
@@ -147,10 +239,70 @@ impl VisualPreset {
     }
 }
 
+/// Grupos de las escenas en los menús de Veeet y de Rust'n'Roll. El grupo sale
+/// del motor y no se guarda en el archivo: una escena exportada cae en el mismo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneGroup {
+    Waves,
+    Bars,
+    Classics,
+    Liquids,
+    Spheres,
+    Plenoptic,
+    Attractors,
+    Particles,
+    Meshes,
+    Sky,
+    Journeys,
+}
+
+impl SceneGroup {
+    /// Todos, en el orden de los menús.
+    pub fn all() -> [Self; 11] {
+        [
+            Self::Waves,
+            Self::Bars,
+            Self::Classics,
+            Self::Liquids,
+            Self::Spheres,
+            Self::Plenoptic,
+            Self::Attractors,
+            Self::Particles,
+            Self::Meshes,
+            Self::Sky,
+            Self::Journeys,
+        ]
+    }
+
+    /// Nombre visible.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Waves => "Ondas",
+            Self::Bars => "Barras",
+            Self::Classics => "Clásicos",
+            Self::Liquids => "Líquidos",
+            Self::Spheres => "Esferas",
+            Self::Plenoptic => "Plenóptico",
+            Self::Attractors => "Atractores",
+            Self::Particles => "Partículas",
+            Self::Meshes => "Mallas",
+            Self::Sky => "Cielo",
+            Self::Journeys => "Viajes",
+        }
+    }
+
+    /// Sus motores, en el orden de la galería.
+    pub fn engines(self) -> impl Iterator<Item = VisualPreset> {
+        VisualPreset::all().into_iter().filter(move |engine| engine.group() == self)
+    }
+}
+
 /// Lo que distingue a cada motor, en un solo lugar.
 pub struct EngineInfo {
     pub key: &'static str,
     pub name: &'static str,
+    /// Grupo del menú donde va.
+    pub group: SceneGroup,
     /// Otros nombres que acepta `VEEET_PRESET`.
     pub aliases: &'static [&'static str],
     /// Acento de la interfaz.
@@ -165,10 +317,11 @@ pub struct EngineInfo {
 }
 
 /// En el orden de [`VisualPreset`] (lo verifica un test).
-pub const ENGINES: [EngineInfo; 21] = [
+pub const ENGINES: [EngineInfo; 48] = [
     EngineInfo {
         key: "wavy_form3",
-        name: "Onda",
+        name: "Cuerda",
+        group: SceneGroup::Waves,
         aliases: &["wave", "onda", "wavy"],
         accent: [96, 226, 255],
         factory: include_str!("factory/wavy_form3.toml"),
@@ -188,6 +341,7 @@ pub const ENGINES: [EngineInfo; 21] = [
     EngineInfo {
         key: "wave_ring",
         name: "Anillo",
+        group: SceneGroup::Waves,
         aliases: &["ring", "anillo"],
         accent: [255, 178, 92],
         factory: include_str!("factory/wave_ring.toml"),
@@ -210,6 +364,7 @@ pub const ENGINES: [EngineInfo; 21] = [
     EngineInfo {
         key: "alchemy",
         name: "Alquimia",
+        group: SceneGroup::Classics,
         aliases: &["alquimia"],
         accent: [110, 235, 170],
         factory: include_str!("factory/alchemy.toml"),
@@ -230,6 +385,7 @@ pub const ENGINES: [EngineInfo; 21] = [
     EngineInfo {
         key: "ambience",
         name: "Ambiente",
+        group: SceneGroup::Liquids,
         aliases: &["ambiente", "hurricane", "huracan"],
         accent: [178, 140, 255],
         factory: include_str!("factory/ambience.toml"),
@@ -241,12 +397,14 @@ pub const ENGINES: [EngineInfo; 21] = [
             "ambience_morph",
             "ambience_density",
             "ambience_warp",
+            "ambience_ink",
         ],
         feedback: false,
     },
     EngineInfo {
         key: "scope",
         name: "Trazo",
+        group: SceneGroup::Waves,
         aliases: &["trazo"],
         accent: [150, 255, 100],
         factory: include_str!("factory/scope.toml"),
@@ -266,6 +424,7 @@ pub const ENGINES: [EngineInfo; 21] = [
     EngineInfo {
         key: "niagara",
         name: "Niagara",
+        group: SceneGroup::Classics,
         aliases: &["lightning", "rayos"],
         accent: [90, 225, 225],
         factory: include_str!("factory/niagara.toml"),
@@ -286,6 +445,7 @@ pub const ENGINES: [EngineInfo; 21] = [
     EngineInfo {
         key: "windmill",
         name: "Molino",
+        group: SceneGroup::Classics,
         aliases: &["molino"],
         accent: [255, 140, 110],
         factory: include_str!("factory/windmill.toml"),
@@ -301,12 +461,14 @@ pub const ENGINES: [EngineInfo; 21] = [
             "windmill_edge_lines",
             "windmill_blur",
             "windmill_amplitude",
+            "windmill_ink",
         ],
         feedback: true,
     },
     EngineInfo {
         key: "xmarks",
         name: "X Marca",
+        group: SceneGroup::Classics,
         aliases: &["x", "xmarca", "x_marks"],
         accent: [255, 214, 80],
         factory: include_str!("factory/xmarks.toml"),
@@ -325,7 +487,8 @@ pub const ENGINES: [EngineInfo; 21] = [
     },
     EngineInfo {
         key: "particles",
-        name: "Partículas",
+        name: "Membrana",
+        group: SceneGroup::Particles,
         aliases: &["particulas", "partículas"],
         accent: [255, 120, 200],
         factory: include_str!("factory/particles.toml"),
@@ -337,19 +500,24 @@ pub const ENGINES: [EngineInfo; 21] = [
             "particles_shock",
             "particles_size",
             "particles_links",
+            "particles_tilt",
+            "sensitivity",
         ],
         feedback: true,
     },
     EngineInfo {
         key: "corona",
         name: "Corona",
-        aliases: &["sol", "sun"],
+        group: SceneGroup::Sky,
+        aliases: &["sol", "sun", "spikes", "espinas", "espigas"],
         accent: [255, 170, 60],
         factory: include_str!("factory/corona.toml"),
         keys: &[
             "sensitivity",
             "fx_glow",
             "fx_trail",
+            "line_width",
+            "corona_shape",
             "corona_rays",
             "corona_speed",
             "corona_amplitude",
@@ -358,25 +526,9 @@ pub const ENGINES: [EngineInfo; 21] = [
         feedback: true,
     },
     EngineInfo {
-        key: "spikes",
-        name: "Espigas",
-        aliases: &["espinas", "espigas"],
-        accent: [164, 235, 12],
-        factory: include_str!("factory/spikes.toml"),
-        keys: &[
-            "sensitivity",
-            "fx_glow",
-            "fx_trail",
-            "line_width",
-            "spike_rays",
-            "spike_speed",
-            "spike_amplitude",
-        ],
-        feedback: true,
-    },
-    EngineInfo {
         key: "sphere_bubble",
-        name: "Esfera burbuja",
+        name: "Burbuja",
+        group: SceneGroup::Spheres,
         aliases: &["esfera", "burbuja"],
         accent: [110, 160, 255],
         factory: include_str!("factory/sphere_bubble.toml"),
@@ -395,7 +547,8 @@ pub const ENGINES: [EngineInfo; 21] = [
     },
     EngineInfo {
         key: "sphere_pulse",
-        name: "Esfera pulso",
+        name: "Pulso",
+        group: SceneGroup::Spheres,
         aliases: &["pulso"],
         accent: [110, 160, 255],
         factory: include_str!("factory/sphere_pulse.toml"),
@@ -416,6 +569,7 @@ pub const ENGINES: [EngineInfo; 21] = [
     EngineInfo {
         key: "gravity",
         name: "Gravedad",
+        group: SceneGroup::Spheres,
         aliases: &["gravedad"],
         accent: [200, 120, 255],
         factory: include_str!("factory/gravity.toml"),
@@ -437,7 +591,8 @@ pub const ENGINES: [EngineInfo; 21] = [
     },
     EngineInfo {
         key: "plen_circles",
-        name: "Plenóptico círculos",
+        name: "Círculos",
+        group: SceneGroup::Plenoptic,
         aliases: &["plenoptico", "plenóptico"],
         accent: [120, 190, 255],
         factory: include_str!("factory/plen_circles.toml"),
@@ -446,7 +601,8 @@ pub const ENGINES: [EngineInfo; 21] = [
     },
     EngineInfo {
         key: "plen_lines",
-        name: "Plenóptico líneas",
+        name: "Líneas",
+        group: SceneGroup::Plenoptic,
         aliases: &["lineas"],
         accent: [255, 170, 90],
         factory: include_str!("factory/plen_lines.toml"),
@@ -455,7 +611,8 @@ pub const ENGINES: [EngineInfo; 21] = [
     },
     EngineInfo {
         key: "plen_bars",
-        name: "Plenóptico barras",
+        name: "Plenóptico",
+        group: SceneGroup::Bars,
         aliases: &["barras"],
         accent: [255, 215, 90],
         factory: include_str!("factory/plen_bars.toml"),
@@ -465,6 +622,7 @@ pub const ENGINES: [EngineInfo; 21] = [
     EngineInfo {
         key: "lorenz",
         name: "Lorenz",
+        group: SceneGroup::Attractors,
         aliases: &["atractor", "attractor", "mariposa"],
         accent: [80, 230, 200],
         factory: include_str!("factory/lorenz.toml"),
@@ -482,6 +640,7 @@ pub const ENGINES: [EngineInfo; 21] = [
     EngineInfo {
         key: "rossler",
         name: "Rössler",
+        group: SceneGroup::Attractors,
         aliases: &["rossler"],
         accent: [255, 150, 90],
         factory: include_str!("factory/rossler.toml"),
@@ -499,6 +658,7 @@ pub const ENGINES: [EngineInfo; 21] = [
     EngineInfo {
         key: "aizawa",
         name: "Aizawa",
+        group: SceneGroup::Attractors,
         aliases: &["toro"],
         accent: [190, 140, 255],
         factory: include_str!("factory/aizawa.toml"),
@@ -516,6 +676,7 @@ pub const ENGINES: [EngineInfo; 21] = [
     EngineInfo {
         key: "thomas",
         name: "Thomas",
+        group: SceneGroup::Attractors,
         aliases: &["thomas"],
         accent: [120, 220, 120],
         factory: include_str!("factory/thomas.toml"),
@@ -529,6 +690,505 @@ pub const ENGINES: [EngineInfo; 21] = [
             "attractor_scale",
         ],
         feedback: true,
+    },
+    EngineInfo {
+        key: "tunnel",
+        name: "Túnel",
+        group: SceneGroup::Journeys,
+        aliases: &["tunel", "túnel"],
+        accent: [80, 200, 255],
+        factory: include_str!("factory/tunnel.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "fx_trail",
+            "line_width",
+            "tunnel_speed",
+            "tunnel_sides",
+            "tunnel_curve",
+        ],
+        feedback: true,
+    },
+    EngineInfo {
+        key: "terrain",
+        name: "Terreno",
+        group: SceneGroup::Journeys,
+        aliases: &["terreno"],
+        accent: [255, 90, 200],
+        factory: include_str!("factory/terrain.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "line_width",
+            "terrain_speed",
+            "terrain_height",
+            "terrain_sun",
+        ],
+        feedback: false,
+    },
+    EngineInfo {
+        key: "fireworks",
+        name: "Fuegos artificiales",
+        group: SceneGroup::Sky,
+        aliases: &["fuegos"],
+        accent: [255, 160, 80],
+        factory: include_str!("factory/fireworks.toml"),
+        keys: &[
+            "fx_glow",
+            "fx_trail",
+            "particles_size",
+            "fireworks_sparks",
+            "fireworks_size",
+            "fireworks_gravity",
+        ],
+        feedback: true,
+    },
+    EngineInfo {
+        key: "galaxy",
+        name: "Galaxia",
+        group: SceneGroup::Sky,
+        aliases: &["galaxia"],
+        accent: [150, 170, 255],
+        factory: include_str!("factory/galaxy.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "fx_trail",
+            "particles_size",
+            "galaxy_stars",
+            "galaxy_arms",
+            "galaxy_twist",
+            "galaxy_speed",
+            "galaxy_tilt",
+        ],
+        feedback: true,
+    },
+    EngineInfo {
+        key: "cymatics",
+        name: "Cimática",
+        group: SceneGroup::Particles,
+        aliases: &["cimatica", "cimática", "chladni"],
+        accent: [240, 200, 110],
+        factory: include_str!("factory/cymatics.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "fx_trail",
+            "particles_size",
+            "cymatics_mode",
+            "cymatics_grains",
+            "cymatics_detail",
+            "cymatics_shake",
+        ],
+        feedback: true,
+    },
+    EngineInfo {
+        key: "metaballs",
+        name: "Metaballs",
+        group: SceneGroup::Liquids,
+        aliases: &["gotas"],
+        accent: [255, 110, 150],
+        factory: include_str!("factory/metaballs.toml"),
+        keys: &["sensitivity", "fx_glow", "metaballs_count", "metaballs_size", "metaballs_speed"],
+        feedback: false,
+    },
+    EngineInfo {
+        key: "aurora",
+        name: "Aurora",
+        group: SceneGroup::Sky,
+        aliases: &["boreal"],
+        accent: [90, 240, 160],
+        factory: include_str!("factory/aurora.toml"),
+        keys: &["sensitivity", "fx_glow", "aurora_speed", "aurora_height", "aurora_curtains"],
+        feedback: false,
+    },
+    EngineInfo {
+        key: "fractal",
+        name: "Fractal",
+        group: SceneGroup::Journeys,
+        aliases: &["julia"],
+        accent: [190, 110, 255],
+        factory: include_str!("factory/fractal.toml"),
+        keys: &["sensitivity", "fx_glow", "fractal_speed", "fractal_zoom", "fractal_detail"],
+        feedback: false,
+    },
+    EngineInfo {
+        key: "ink",
+        name: "Tinta",
+        group: SceneGroup::Liquids,
+        aliases: &["tinta"],
+        accent: [70, 180, 230],
+        factory: include_str!("factory/ink.toml"),
+        keys: &["sensitivity", "fx_glow", "fx_trail", "ink_flow", "ink_swirl", "ink_jets"],
+        feedback: true,
+    },
+    EngineInfo {
+        key: "silk",
+        name: "Seda",
+        group: SceneGroup::Liquids,
+        aliases: &["seda"],
+        accent: [255, 130, 190],
+        factory: include_str!("factory/silk.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "fx_trail",
+            "particles_size",
+            "silk_threads",
+            "silk_speed",
+            "silk_curl",
+            "silk_burst",
+        ],
+        feedback: true,
+    },
+    EngineInfo {
+        key: "shapes",
+        name: "Formas",
+        group: SceneGroup::Particles,
+        aliases: &["formas"],
+        accent: [120, 220, 255],
+        factory: include_str!("factory/shapes.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "fx_trail",
+            "particles_size",
+            "shapes_points",
+            "shapes_spin",
+            "shapes_hold",
+            "shapes_scatter",
+        ],
+        feedback: true,
+    },
+    EngineInfo {
+        key: "flock",
+        name: "Parvada",
+        group: SceneGroup::Particles,
+        aliases: &["parvada", "bandada"],
+        accent: [130, 170, 255],
+        factory: include_str!("factory/flock.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "fx_trail",
+            "particles_size",
+            "flock_birds",
+            "flock_speed",
+            "flock_cohesion",
+            "flock_scare",
+        ],
+        feedback: true,
+    },
+    EngineInfo {
+        key: "spectrum",
+        name: "Espectro",
+        group: SceneGroup::Bars,
+        aliases: &["espectro"],
+        accent: [120, 235, 150],
+        factory: include_str!("factory/spectrum.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "line_width",
+            "spectrum_shape",
+            "spectrum_layout",
+            "spectrum_bars",
+            "spectrum_height",
+            "spectrum_gap",
+            "spectrum_mirror",
+            "spectrum_peaks",
+            "spectrum_spin",
+        ],
+        feedback: false,
+    },
+    EngineInfo {
+        key: "spirograph",
+        name: "Espirógrafo",
+        group: SceneGroup::Waves,
+        aliases: &["espirografo", "espirógrafo"],
+        accent: [255, 150, 215],
+        factory: include_str!("factory/spirograph.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "fx_trail",
+            "line_width",
+            "spirograph_figure",
+            "spirograph_ratio",
+            "spirograph_petals",
+            "spirograph_offset",
+            "spirograph_speed",
+            "spirograph_change",
+        ],
+        feedback: true,
+    },
+    EngineInfo {
+        key: "bolts",
+        name: "Rayos",
+        group: SceneGroup::Sky,
+        aliases: &["rayos"],
+        accent: [150, 150, 255],
+        factory: include_str!("factory/bolts.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "fx_trail",
+            "line_width",
+            "bolts_origin",
+            "bolts_branches",
+            "bolts_jag",
+            "bolts_life",
+            "bolts_sparks",
+        ],
+        feedback: true,
+    },
+    EngineInfo {
+        key: "pipes",
+        name: "Tuberías",
+        group: SceneGroup::Classics,
+        aliases: &["tuberias", "tuberías"],
+        accent: [90, 200, 120],
+        factory: include_str!("factory/pipes.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "pipes_count",
+            "pipes_speed",
+            "pipes_size",
+            "pipes_joints",
+            "pipes_fill",
+            "pipes_spin",
+        ],
+        feedback: false,
+    },
+    EngineInfo {
+        key: "staytrue",
+        name: "Stay True",
+        group: SceneGroup::Journeys,
+        aliases: &["stay_true", "stay true", "cuña"],
+        accent: [16, 185, 129],
+        factory: include_str!("factory/staytrue.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "line_width",
+            "staytrue_style",
+            "staytrue_size",
+            "staytrue_flap",
+            "staytrue_waves",
+            "staytrue_speed",
+        ],
+        feedback: false,
+    },
+    EngineInfo {
+        key: "image",
+        name: "Imagen",
+        group: SceneGroup::Particles,
+        aliases: &["imagen", "foto", "logo"],
+        accent: [255, 200, 110],
+        factory: include_str!("factory/image.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "fx_trail",
+            "particles_size",
+            "image",
+            "image_points",
+            "image_size",
+            "image_scatter",
+            "image_effect",
+            "image_colors",
+        ],
+        feedback: true,
+    },
+    EngineInfo {
+        key: "flames",
+        name: "Fuego",
+        group: SceneGroup::Bars,
+        aliases: &["fuego", "llamas"],
+        accent: [255, 120, 40],
+        factory: include_str!("factory/flames.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "fx_trail",
+            "spectrum_bars",
+            "spectrum_height",
+            "flames_rise",
+            "flames_sway",
+            "flames_sparks",
+        ],
+        feedback: true,
+    },
+    EngineInfo {
+        key: "leds",
+        name: "Ecualizador LED",
+        group: SceneGroup::Bars,
+        aliases: &["led", "ecualizador"],
+        accent: [90, 240, 110],
+        factory: include_str!("factory/leds.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "spectrum_bars",
+            "spectrum_height",
+            "spectrum_gap",
+            "spectrum_peaks",
+            "leds_rows",
+        ],
+        feedback: false,
+    },
+    EngineInfo {
+        key: "honeycomb",
+        name: "Panal",
+        group: SceneGroup::Bars,
+        aliases: &["panal"],
+        accent: [255, 195, 70],
+        factory: include_str!("factory/honeycomb.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "spectrum_height",
+            "spectrum_gap",
+            "honeycomb_rings",
+            "honeycomb_tilt",
+            "honeycomb_spin",
+            "honeycomb_wave",
+        ],
+        feedback: false,
+    },
+    EngineInfo {
+        key: "plen_spiral",
+        name: "Espiral",
+        group: SceneGroup::Plenoptic,
+        aliases: &["espiral"],
+        accent: [150, 150, 255],
+        factory: include_str!("factory/plen_spiral.toml"),
+        keys: &[
+            "sensitivity",
+            "freq_influence",
+            "fx_glow",
+            "fx_trail",
+            "line_width",
+            "plen_turns",
+            "plen_spin",
+        ],
+        feedback: true,
+    },
+    EngineInfo {
+        key: "plen_flower",
+        name: "Flor",
+        group: SceneGroup::Plenoptic,
+        aliases: &["flor"],
+        accent: [255, 140, 200],
+        factory: include_str!("factory/plen_flower.toml"),
+        keys: &[
+            "sensitivity",
+            "freq_influence",
+            "fx_glow",
+            "fx_trail",
+            "line_width",
+            "plen_petals",
+            "plen_spin",
+        ],
+        feedback: true,
+    },
+    EngineInfo {
+        key: "plen_fountain",
+        name: "Fuente",
+        group: SceneGroup::Plenoptic,
+        aliases: &["fuente"],
+        accent: [110, 215, 255],
+        factory: include_str!("factory/plen_fountain.toml"),
+        keys: &[
+            "sensitivity",
+            "freq_influence",
+            "fx_glow",
+            "fx_trail",
+            "line_width",
+            "plen_jets",
+            "plen_height",
+        ],
+        feedback: true,
+    },
+    EngineInfo {
+        key: "mesh_bubble",
+        name: "Gelatina",
+        group: SceneGroup::Meshes,
+        aliases: &["gelatina"],
+        accent: [120, 235, 215],
+        factory: include_str!("factory/mesh_bubble.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "line_width",
+            "mesh_style",
+            "mesh_detail",
+            "sphere_rings",
+            "sphere_speed",
+            "sphere_bulge",
+            "sphere_shuffle",
+        ],
+        feedback: false,
+    },
+    EngineInfo {
+        key: "mesh_pulse",
+        name: "Coraza",
+        group: SceneGroup::Meshes,
+        aliases: &["coraza"],
+        accent: [255, 130, 130],
+        factory: include_str!("factory/mesh_pulse.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "line_width",
+            "mesh_style",
+            "mesh_detail",
+            "sphere_rings",
+            "sphere_speed",
+            "sphere_bulge",
+            "sphere_tip",
+            "sphere_shuffle",
+        ],
+        feedback: false,
+    },
+    EngineInfo {
+        key: "mesh_sheet",
+        name: "Red",
+        group: SceneGroup::Meshes,
+        aliases: &["red"],
+        accent: [120, 170, 255],
+        factory: include_str!("factory/mesh_sheet.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "line_width",
+            "mesh_style",
+            "mesh_detail",
+            "particles_tilt",
+            "particles_tension",
+            "particles_shock",
+        ],
+        feedback: false,
+    },
+    EngineInfo {
+        key: "mesh_shapes",
+        name: "Metamorfosis",
+        group: SceneGroup::Meshes,
+        aliases: &["metamorfosis"],
+        accent: [235, 150, 255],
+        factory: include_str!("factory/mesh_shapes.toml"),
+        keys: &[
+            "sensitivity",
+            "fx_glow",
+            "line_width",
+            "mesh_style",
+            "mesh_detail",
+            "shapes_spin",
+            "shapes_hold",
+            "shapes_scatter",
+        ],
+        feedback: false,
     },
 ];
 
@@ -590,6 +1250,7 @@ pub mod range {
     pub const AMBIENCE_MORPH: F = 0.0..=3.0;
     pub const AMBIENCE_DENSITY: F = 0.0..=2.0;
     pub const AMBIENCE_WARP: F = 0.0..=3.0;
+    pub const AMBIENCE_INK: F = 0.0..=1.0;
 
     // Scope
     pub const SCOPE_HEIGHT: F = 0.0..=1.0;
@@ -611,6 +1272,7 @@ pub mod range {
     pub const WINDMILL_EDGE_LINES: U = 1..=4;
     pub const WINDMILL_BLUR: F = 0.0..=5.0;
     pub const WINDMILL_AMPLITUDE: F = 0.0..=0.3;
+    pub const WINDMILL_INK: F = 0.0..=1.0;
 
     // X Marca
     pub const XMARKS_SPIN: F = -3.0..=3.0;
@@ -624,24 +1286,22 @@ pub mod range {
     pub const PARTICLES_SHOCK: F = 0.0..=3.0;
     pub const PARTICLES_SIZE: F = 0.3..=4.0;
     pub const PARTICLES_LINKS: F = 0.0..=1.0;
+    pub const PARTICLES_TILT: F = 0.0..=1.0;
 
     // Corona
+    /// Forma de los rayos: 0 sol, 1 espigas.
+    pub const CORONA_SHAPE: U = 0..=1;
     pub const CORONA_RAYS: U = 8..=128;
     pub const CORONA_SPEED: F = -2.0..=2.0;
-    pub const CORONA_AMPLITUDE: F = 0.0..=0.5;
+    pub const CORONA_AMPLITUDE: F = 0.0..=0.6;
     pub const CORONA_FLARE: F = 0.0..=3.0;
-
-    // Espigas
-    pub const SPIKE_RAYS: U = 8..=128;
-    pub const SPIKE_SPEED: F = -2.0..=2.0;
-    pub const SPIKE_AMPLITUDE: F = 0.0..=0.6;
 
     // Esfera
     pub const SPHERE_RINGS: U = 6..=20;
     pub const SPHERE_SPEED: F = -2.0..=2.0;
     pub const SPHERE_BULGE: F = 0.0..=2.0;
     pub const SPHERE_DENSITY: F = 0.3..=2.5;
-    /// Ancho de la meseta del bulto en el modo pulso (radios de zona).
+    /// Ancho de la punta de cada chorro o pico (radios de zona).
     pub const SPHERE_TIP: F = 0.1..=1.2;
 
     // Gravedad
@@ -651,10 +1311,15 @@ pub mod range {
     pub const PULL_SLIDE: F = 0.0..=1.5;
     /// Radio de la esfera como fracción del lado menor de la ventana.
     pub const PULL_RADIUS: F = 0.15..=0.6;
-    /// Textura de la esfera de Gravedad: 0 red de enlaces, 1 líquida.
+    /// Textura de la esfera de Gravedad: 0 partículas, 1 líquida.
     pub const PULL_TEXTURE: U = 0..=1;
 
     // Plenóptico
+    pub const PLEN_TURNS: U = 1..=8;
+    pub const PLEN_PETALS: U = 2..=16;
+    pub const PLEN_SPIN: F = -3.0..=3.0;
+    pub const PLEN_JETS: U = 1..=8;
+    pub const PLEN_HEIGHT: F = 0.3..=1.5;
 
     // Atractor
     pub const ATTRACTOR_SPEED: F = 0.0..=4.0;
@@ -664,6 +1329,129 @@ pub mod range {
     pub const THOMAS_B: F = 0.08..=0.30;
     pub const ATTRACTOR_SCALE: F = 0.3..=3.0;
     pub const ATTRACTOR_TRAILS: U = 1..=3;
+
+    // Túnel
+    pub const TUNNEL_SPEED: F = 0.0..=4.0;
+    pub const TUNNEL_SIDES: U = 3..=96;
+    pub const TUNNEL_CURVE: F = 0.0..=2.0;
+
+    // Terreno
+    pub const TERRAIN_SPEED: F = 0.0..=4.0;
+    pub const TERRAIN_HEIGHT: F = 0.0..=3.0;
+
+    // Fuegos artificiales
+    pub const FIREWORKS_SPARKS: U = 40..=600;
+    pub const FIREWORKS_SIZE: F = 0.2..=2.5;
+    pub const FIREWORKS_GRAVITY: F = 0.0..=3.0;
+
+    // Galaxia
+    pub const GALAXY_STARS: U = 1000..=16000;
+    pub const GALAXY_ARMS: U = 1..=6;
+    pub const GALAXY_TWIST: F = 0.0..=6.0;
+    pub const GALAXY_SPEED: F = -3.0..=3.0;
+    pub const GALAXY_TILT: F = 0.05..=1.0;
+
+    // Cimática
+    pub const CYMATICS_MODE: U = 0..=2;
+    pub const CYMATICS_GRAINS: U = 2000..=18000;
+    pub const CYMATICS_DETAIL: F = 0.4..=3.0;
+    pub const CYMATICS_SHAKE: F = 0.0..=3.0;
+
+    // Metaballs
+    pub const METABALLS_COUNT: U = 2..=12;
+    pub const METABALLS_SIZE: F = 0.3..=2.5;
+    pub const METABALLS_SPEED: F = 0.0..=4.0;
+
+    // Aurora
+    pub const AURORA_SPEED: F = 0.0..=4.0;
+    pub const AURORA_HEIGHT: F = 0.3..=3.0;
+    pub const AURORA_CURTAINS: U = 1..=5;
+
+    // Fractal
+    pub const FRACTAL_SPEED: F = 0.0..=4.0;
+    pub const FRACTAL_ZOOM: F = 0.4..=6.0;
+    pub const FRACTAL_DETAIL: U = 24..=200;
+
+    // Tinta
+    pub const INK_FLOW: F = 0.0..=3.0;
+    pub const INK_SWIRL: F = 0.0..=3.0;
+    pub const INK_JETS: U = 1..=8;
+    // Seda, Formas y Parvada
+    pub const SILK_THREADS: U = 2000..=18000;
+    pub const SILK_SPEED: F = 0.1..=3.0;
+    pub const SILK_CURL: F = 0.3..=3.0;
+    pub const SILK_BURST: F = 0.0..=3.0;
+    pub const SHAPES_POINTS: U = 2000..=18000;
+    pub const SHAPES_SPIN: F = -3.0..=3.0;
+    pub const SHAPES_HOLD: F = 1.0..=20.0;
+    pub const SHAPES_SCATTER: F = 0.0..=3.0;
+    pub const FLOCK_BIRDS: U = 200..=5000;
+    pub const FLOCK_SPEED: F = 0.2..=3.0;
+    pub const FLOCK_COHESION: F = 0.0..=2.0;
+    pub const FLOCK_SCARE: F = 0.0..=3.0;
+
+    // Espectro
+    pub const SPECTRUM_SHAPE: U = 0..=3;
+    pub const SPECTRUM_LAYOUT: U = 0..=2;
+    pub const SPECTRUM_BARS: U = 8..=160;
+    pub const SPECTRUM_HEIGHT: F = 0.2..=2.5;
+    pub const SPECTRUM_GAP: F = 0.0..=0.9;
+    pub const SPECTRUM_SPIN: F = -2.0..=2.0;
+
+    // Fuego
+    pub const FLAMES_RISE: F = 0.0..=3.0;
+    pub const FLAMES_SWAY: F = 0.0..=3.0;
+    pub const FLAMES_SPARKS: F = 0.0..=3.0;
+
+    // Ecualizador LED
+    pub const LEDS_ROWS: U = 8..=40;
+
+    // Panal
+    pub const HONEYCOMB_RINGS: U = 3..=9;
+    pub const HONEYCOMB_TILT: F = 0.0..=1.0;
+    pub const HONEYCOMB_SPIN: F = -3.0..=3.0;
+    pub const HONEYCOMB_WAVE: F = 0.0..=3.0;
+
+    // Espirógrafo
+    pub const SPIROGRAPH_FIGURE: U = 0..=1;
+    pub const SPIROGRAPH_RATIO: F = 0.2..=2.0;
+    pub const SPIROGRAPH_PETALS: U = 3..=24;
+    pub const SPIROGRAPH_OFFSET: F = 0.0..=3.0;
+    pub const SPIROGRAPH_SPEED: F = 0.0..=4.0;
+
+    // Rayos
+    pub const BOLTS_ORIGIN: U = 0..=2;
+    pub const BOLTS_BRANCHES: U = 0..=16;
+    pub const BOLTS_JAG: F = 0.1..=2.5;
+    pub const BOLTS_LIFE: F = 0.1..=2.0;
+    pub const BOLTS_SPARKS: F = 0.0..=3.0;
+
+    // Tuberías
+    pub const PIPES_COUNT: U = 1..=8;
+    pub const PIPES_SPEED: F = 0.2..=4.0;
+    pub const PIPES_SIZE: F = 0.4..=1.6;
+    pub const PIPES_JOINTS: U = 0..=2;
+    pub const PIPES_FILL: F = 0.1..=1.0;
+    pub const PIPES_SPIN: F = -3.0..=3.0;
+
+    // Stay True
+    pub const STAYTRUE_STYLE: U = 0..=4;
+    pub const STAYTRUE_SIZE: F = 0.4..=2.5;
+    pub const STAYTRUE_FLAP: F = 0.0..=2.0;
+    pub const STAYTRUE_WAVES: F = 0.0..=2.0;
+    pub const STAYTRUE_SPEED: F = 0.2..=3.0;
+
+    // Mallas
+    /// Acabado: 0 alambre, 1 sólida, 2 facetas.
+    pub const MESH_STYLE: U = 0..=2;
+    pub const MESH_DETAIL: U = 5..=20;
+
+    // Imagen
+    pub const IMAGE_POINTS: U = 1000..=18000;
+    pub const IMAGE_SIZE: F = 0.3..=2.0;
+    pub const IMAGE_SCATTER: F = 0.0..=3.0;
+    pub const IMAGE_EFFECT: U = 0..=2;
+    pub const IMAGE_COLORS: U = 0..=1;
 }
 
 /// De dónde salen los colores de un preset.
@@ -766,6 +1554,8 @@ pub struct VisualCfg {
     pub ambience_density: f32,
     /// Turbulencia: cuánto se retuerce el gas.
     pub ambience_warp: f32,
+    /// Cuánto fluye el gas como tinta; 0 lo deja sin efecto.
+    pub ambience_ink: f32,
 
     /// Persistencia de la estela de Scope, Niagara, Windmill, X Marca,
     /// Partículas y Corona.
@@ -812,6 +1602,8 @@ pub struct VisualCfg {
     pub windmill_blur: f32,
     /// Amplitud de la onda en los bordes.
     pub windmill_amplitude: f32,
+    /// Cuánto fluye la nube como tinta; 0 la deja sin efecto.
+    pub windmill_ink: f32,
 
     /// Giro de la X (escala el 0.01 rad/cuadro del original; negativo, al revés).
     pub xmarks_spin: f32,
@@ -823,17 +1615,22 @@ pub struct VisualCfg {
     /// Densidad de sparkles en cada golpe (0 los apaga; 1 = el original).
     pub xmarks_sparkles: f32,
 
-    /// Grosor de las aristas de la malla.
+    /// Tamaño de los puntos (Partículas y las demás escenas de puntos).
     pub particles_size: f32,
     /// Puntos de la malla en el lado corto de la pantalla.
     pub particles_grid: u32,
-    /// Tensión: qué tan fuerte regresa cada nodo a su reposo.
+    /// Tensión: qué tan rápido se calma la malla.
     pub particles_tension: f32,
-    /// Fuerza de la onda de choque que recorre la malla en cada golpe.
+    /// Qué tan hondo hunde la malla cada golpe.
     pub particles_shock: f32,
     /// Líneas entre nodos vecinos (0 = solo puntos).
     pub particles_links: f32,
+    /// Inclinación de la malla: 0 de frente, 1 casi acostada.
+    pub particles_tilt: f32,
 
+    /// Forma de los rayos: 0 sol (triángulos con núcleo), 1 espigas (líneas
+    /// finas que giran con los graves).
+    pub corona_shape: u32,
     /// Rayos de la corona.
     pub corona_rays: u32,
     /// Giro de la corona (negativo gira al revés).
@@ -843,23 +1640,15 @@ pub struct VisualCfg {
     /// Fogonazo: empujón de luz y estela en cada golpe (0 lo apaga).
     pub corona_flare: f32,
 
-    /// Rayos de las espigas.
-    pub spike_rays: u32,
-    /// Giro de las espigas (negativo gira al revés); los graves las aceleran.
-    pub spike_speed: f32,
-    /// Qué tanto se estiran con el espectro.
-    pub spike_amplitude: f32,
-
-    /// Zonas (celdas Voronoi) de la esfera; cada una representa una banda
-    /// y sus vecinos se mezclan con peso suave.
+    /// Zonas de la esfera; cada una se levanta con una banda.
     pub sphere_rings: u32,
     /// Velocidad del giro de la esfera (negativo, al revés).
     pub sphere_speed: f32,
     /// Cuánto se hincha con los graves.
     pub sphere_bulge: f32,
-    /// Densidad de puntos de la esfera (multiplicador sobre la malla base).
+    /// Cuántas partículas forman la esfera.
     pub sphere_density: f32,
-    /// Ancho de la meseta del bulto en el modo pulso (radios de zona).
+    /// Ancho de la punta de cada chorro o pico (radios de zona).
     pub sphere_tip: f32,
     /// Contador del botón "barajear": cada cambio rearma zonas y bandas.
     pub sphere_shuffle: u32,
@@ -870,7 +1659,7 @@ pub struct VisualCfg {
     pub pull_slide: f32,
     /// Radio de la esfera de Gravedad como fracción del lado menor.
     pub pull_radius: f32,
-    /// Textura de la esfera de Gravedad: 0 red de enlaces, 1 membrana líquida.
+    /// Textura de la esfera de Gravedad: 0 partículas, 1 membrana líquida.
     pub pull_texture: u32,
 
     /// Velocidad del atractor (pasos por frame).
@@ -885,6 +1674,215 @@ pub struct VisualCfg {
     pub attractor_scale: f32,
     /// Trayectorias que se tejen en el atractor.
     pub attractor_trails: u32,
+
+    /// Velocidad del vuelo; los graves la aceleran.
+    pub tunnel_speed: f32,
+    /// Lados de cada anillo del túnel.
+    pub tunnel_sides: u32,
+    /// Qué tanto serpentea el túnel (0 = recto).
+    pub tunnel_curve: f32,
+
+    /// Velocidad con la que avanza el terreno.
+    pub terrain_speed: f32,
+    /// Altura de las montañas.
+    pub terrain_height: f32,
+    /// Dibuja el sol del horizonte.
+    pub terrain_sun: bool,
+
+    /// Chispas de cada estallido.
+    pub fireworks_sparks: u32,
+    /// Tamaño de los estallidos.
+    pub fireworks_size: f32,
+    /// Peso de las chispas (0 = flotan).
+    pub fireworks_gravity: f32,
+
+    /// Estrellas de la galaxia.
+    pub galaxy_stars: u32,
+    /// Brazos de la espiral.
+    pub galaxy_arms: u32,
+    /// Qué tan enrollados van los brazos.
+    pub galaxy_twist: f32,
+    /// Giro de la galaxia (negativo, al revés).
+    pub galaxy_speed: f32,
+    /// Inclinación: 0 de canto, 1 de frente.
+    pub galaxy_tilt: f32,
+
+    /// Cómo cambia la figura: 0 = figuras fijas según la nota, 1 = al azar en
+    /// cada golpe, 2 = cambio continuo.
+    pub cymatics_mode: u32,
+    /// Granos de arena.
+    pub cymatics_grains: u32,
+    /// Finura de las figuras.
+    pub cymatics_detail: f32,
+    /// Cuánto salta la arena donde vibra la placa.
+    pub cymatics_shake: f32,
+
+    /// Cantidad de gotas.
+    pub metaballs_count: u32,
+    /// Tamaño de las gotas.
+    pub metaballs_size: f32,
+    /// Velocidad con la que flotan.
+    pub metaballs_speed: f32,
+
+    /// Velocidad de las cortinas.
+    pub aurora_speed: f32,
+    /// Alto de las cortinas.
+    pub aurora_height: f32,
+    /// Cantidad de cortinas.
+    pub aurora_curtains: u32,
+
+    /// Velocidad con la que se transforma.
+    pub fractal_speed: f32,
+    /// Acercamiento.
+    pub fractal_zoom: f32,
+    /// Iteraciones por punto.
+    pub fractal_detail: u32,
+
+    /// Velocidad de la corriente.
+    pub ink_flow: f32,
+    /// Fuerza de los remolinos.
+    pub ink_swirl: f32,
+    /// Chorros de tinta.
+    pub ink_jets: u32,
+
+    /// Hilos de luz de Seda.
+    pub silk_threads: u32,
+    pub silk_speed: f32,
+    /// Qué tan cerradas son las curvas de las corrientes.
+    pub silk_curl: f32,
+    /// Fuerza con la que revientan en cada golpe.
+    pub silk_burst: f32,
+
+    /// Puntos que arman la figura.
+    pub shapes_points: u32,
+    /// Giro de la figura; negativo al revés.
+    pub shapes_spin: f32,
+    /// Segundos que dura una figura como mínimo; cambia en el golpe siguiente.
+    pub shapes_hold: f32,
+    /// Qué tanto se dispersan los puntos al cambiar.
+    pub shapes_scatter: f32,
+
+    /// Pájaros de la parvada.
+    pub flock_birds: u32,
+    pub flock_speed: f32,
+    /// Qué tan junta vuela; el volumen la junta más.
+    pub flock_cohesion: f32,
+    /// Fuerza del susto en cada golpe.
+    pub flock_scare: f32,
+
+    /// 0 barras, 1 puntos, 2 línea, 3 relleno.
+    pub spectrum_shape: u32,
+    /// 0 recta, 1 del centro hacia afuera, 2 círculo.
+    pub spectrum_layout: u32,
+    /// Cuántas bandas se dibujan.
+    pub spectrum_bars: u32,
+    /// Alto de una banda al máximo.
+    pub spectrum_height: f32,
+    /// Separación entre bandas.
+    pub spectrum_gap: f32,
+    /// Se dibuja también hacia el otro lado.
+    pub spectrum_mirror: bool,
+    /// Marca que se queda arriba y cae despacio.
+    pub spectrum_peaks: bool,
+    /// Giro del círculo; negativo al revés.
+    pub spectrum_spin: f32,
+
+    /// Qué tan rápido sube el fuego.
+    pub flames_rise: f32,
+    /// Cuánto se doblan las llamas.
+    pub flames_sway: f32,
+    /// Chispas que suelta cada golpe.
+    pub flames_sparks: f32,
+
+    /// Segmentos de cada columna del ecualizador.
+    pub leds_rows: u32,
+
+    /// Vueltas de columnas alrededor de la del centro.
+    pub honeycomb_rings: u32,
+    /// 0 casi de lado, 1 casi desde arriba.
+    pub honeycomb_tilt: f32,
+    /// Giro del panal; negativo al revés.
+    pub honeycomb_spin: f32,
+    /// Alto de la ola que manda cada golpe.
+    pub honeycomb_wave: f32,
+
+    /// Vueltas de la espiral del Plenóptico.
+    pub plen_turns: u32,
+    /// Pétalos de la flor del Plenóptico.
+    pub plen_petals: u32,
+    /// Giro de la espiral y de la flor; negativo al revés.
+    pub plen_spin: f32,
+    /// Chorros de la fuente por lado.
+    pub plen_jets: u32,
+    /// Qué tan alto sube la fuente.
+    pub plen_height: f32,
+
+    /// 0 engranes, 1 péndulos.
+    pub spirograph_figure: u32,
+    /// Qué tan lejos del centro del engrane va la pluma.
+    pub spirograph_ratio: f32,
+    /// Puntas de la figura.
+    pub spirograph_petals: u32,
+    /// Separación entre un trazo y el siguiente; 0 deja uno solo.
+    pub spirograph_offset: f32,
+    /// Velocidad de la punta que dibuja.
+    pub spirograph_speed: f32,
+    /// El golpe cambia la figura.
+    pub spirograph_change: bool,
+
+    /// 0 desde arriba, 1 desde el centro, 2 de lado a lado.
+    pub bolts_origin: u32,
+    /// Ramas de cada rayo.
+    pub bolts_branches: u32,
+    /// Qué tan quebrado va.
+    pub bolts_jag: f32,
+    /// Segundos que tarda en apagarse.
+    pub bolts_life: f32,
+    /// Chispas que sueltan los agudos.
+    pub bolts_sparks: f32,
+
+    /// Tubos que crecen a la vez.
+    pub pipes_count: u32,
+    /// Velocidad con la que crecen.
+    pub pipes_speed: f32,
+    /// Grosor de los tubos.
+    pub pipes_size: f32,
+    /// Uniones: 0 codos, 1 esferas, 2 mixtas.
+    pub pipes_joints: u32,
+    /// Qué tanto se llena antes de volver a empezar.
+    pub pipes_fill: f32,
+    /// Giro de la cámara; negativo al revés.
+    pub pipes_spin: f32,
+
+    /// Logo: 0 entero, 1 barras, 2 contorno, 3 ondas, 4 partículas.
+    pub staytrue_style: u32,
+    /// Tamaño del logo.
+    pub staytrue_size: f32,
+    /// Cuánto lo mueve cada golpe.
+    pub staytrue_flap: f32,
+    /// Fuerza de las ondas de colores.
+    pub staytrue_waves: f32,
+    /// Velocidad de las ondas.
+    pub staytrue_speed: f32,
+
+    /// Acabado de las mallas: 0 alambre (se ve a través), 1 sólida (tapa lo de
+    /// atrás), 2 facetas con luz.
+    pub mesh_style: u32,
+    /// Qué tan fina es la malla.
+    pub mesh_detail: u32,
+
+    /// Foto o logo de la escena, dentro del mismo archivo.
+    pub image: ImageData,
+    /// Puntos que la forman.
+    pub image_points: u32,
+    /// Tamaño en pantalla.
+    pub image_size: f32,
+    /// Cuánto se mueven y se dispersan los puntos.
+    pub image_scatter: f32,
+    /// 0 onda, 1 explosión, 2 profundidad.
+    pub image_effect: u32,
+    /// 0 los de la imagen, 1 la paleta de la escena.
+    pub image_colors: u32,
 
     // --- Reactividad ---
     /// Suavizado temporal del espectro (smoothingTimeConstant de Web Audio).
@@ -983,6 +1981,7 @@ impl Default for VisualCfg {
             ambience_morph: 1.0,
             ambience_density: 1.0,
             ambience_warp: 1.0,
+            ambience_ink: 0.0,
             fx_trail: 0.93,
             fx_glow: 0.9,
             scope_height: 0.32,
@@ -1002,6 +2001,7 @@ impl Default for VisualCfg {
             windmill_edge_lines: 2,
             windmill_blur: 2.2,
             windmill_amplitude: 0.05,
+            windmill_ink: 0.0,
             xmarks_spin: 1.0,
             xmarks_amplitude: 0.25,
             xmarks_zoom: 0.01,
@@ -1011,13 +2011,12 @@ impl Default for VisualCfg {
             particles_tension: 0.5,
             particles_shock: 1.0,
             particles_links: 0.0,
+            particles_tilt: 0.45,
+            corona_shape: 0,
             corona_rays: 48,
             corona_speed: 0.1,
             corona_amplitude: 0.2,
             corona_flare: 1.0,
-            spike_rays: 64,
-            spike_speed: 0.3,
-            spike_amplitude: 0.3,
             sphere_rings: 12,
             sphere_speed: 0.3,
             sphere_bulge: 0.5,
@@ -1035,6 +2034,99 @@ impl Default for VisualCfg {
             thomas_b: 0.208,
             attractor_scale: 1.0,
             attractor_trails: 1,
+            tunnel_speed: 1.0,
+            tunnel_sides: 64,
+            tunnel_curve: 1.0,
+            terrain_speed: 1.0,
+            terrain_height: 1.0,
+            terrain_sun: true,
+            fireworks_sparks: 260,
+            fireworks_size: 1.0,
+            fireworks_gravity: 1.0,
+            galaxy_stars: 9000,
+            galaxy_arms: 2,
+            galaxy_twist: 3.2,
+            galaxy_speed: 1.0,
+            galaxy_tilt: 0.42,
+            cymatics_mode: 1,
+            cymatics_grains: 14_000,
+            cymatics_detail: 1.0,
+            cymatics_shake: 1.0,
+            metaballs_count: 9,
+            metaballs_size: 1.0,
+            metaballs_speed: 1.0,
+            aurora_speed: 1.0,
+            aurora_height: 1.0,
+            aurora_curtains: 3,
+            fractal_speed: 1.0,
+            fractal_zoom: 1.0,
+            fractal_detail: 90,
+            ink_flow: 1.0,
+            ink_swirl: 1.0,
+            ink_jets: 6,
+            silk_threads: 14_000,
+            silk_speed: 1.0,
+            silk_curl: 1.0,
+            silk_burst: 1.0,
+            shapes_points: 14_000,
+            shapes_spin: 1.0,
+            shapes_hold: 3.0,
+            shapes_scatter: 1.0,
+            flock_birds: 2600,
+            flock_speed: 1.0,
+            flock_cohesion: 1.0,
+            flock_scare: 1.0,
+            spectrum_shape: 0,
+            spectrum_layout: 0,
+            spectrum_bars: 64,
+            spectrum_height: 1.0,
+            spectrum_gap: 0.3,
+            spectrum_mirror: false,
+            spectrum_peaks: true,
+            spectrum_spin: 0.3,
+            flames_rise: 1.0,
+            flames_sway: 1.0,
+            flames_sparks: 1.0,
+            leds_rows: 20,
+            honeycomb_rings: 6,
+            honeycomb_tilt: 0.45,
+            honeycomb_spin: 0.5,
+            honeycomb_wave: 1.0,
+            plen_turns: 3,
+            plen_petals: 6,
+            plen_spin: 1.0,
+            plen_jets: 4,
+            plen_height: 1.0,
+            spirograph_figure: 0,
+            spirograph_ratio: 1.1,
+            spirograph_petals: 11,
+            spirograph_offset: 1.0,
+            spirograph_speed: 1.0,
+            spirograph_change: true,
+            bolts_origin: 0,
+            bolts_branches: 7,
+            bolts_jag: 1.0,
+            bolts_life: 0.55,
+            bolts_sparks: 1.0,
+            pipes_count: 4,
+            pipes_speed: 1.0,
+            pipes_size: 1.0,
+            pipes_joints: 2,
+            pipes_fill: 0.65,
+            pipes_spin: 1.0,
+            staytrue_style: 0,
+            staytrue_size: 1.0,
+            staytrue_flap: 1.0,
+            staytrue_waves: 1.0,
+            staytrue_speed: 1.0,
+            mesh_style: 1,
+            mesh_detail: 12,
+            image: ImageData::default(),
+            image_points: 12_000,
+            image_size: 1.0,
+            image_scatter: 1.0,
+            image_effect: 0,
+            image_colors: 0,
             spectrum_smoothing: 0.8,
             beat_sensitivity: 0.5,
             time_scale: 1.0,
@@ -1170,6 +2262,16 @@ impl VisualCfg {
         FACTORY[engine as usize].clone()
     }
 
+    /// Esta escena como sale de fábrica, pero con su imagen: la foto es del
+    /// usuario y no un ajuste, así que restablecer no la quita.
+    pub fn factory(&self) -> Self {
+        let mut factory = Self::defaults_for(self.preset);
+        if self.preset == VisualPreset::Image {
+            factory.image = self.image.clone();
+        }
+        factory
+    }
+
     /// Brillo (bloom) que muestra la pestaña Luz: cada familia de motores
     /// tiene el suyo porque el feedback y los campos de color acumulan luz.
     pub fn glow_mut(&mut self) -> &mut f32 {
@@ -1196,7 +2298,7 @@ impl VisualCfg {
 
     /// Vuelve a fábrica solo los ajustes `keys` (por nombre de campo).
     pub fn reset_keys(&mut self, keys: &[&str]) {
-        let defaults = Self::defaults_for(self.preset);
+        let defaults = self.factory();
         self.copy_keys(&defaults, keys);
     }
 
@@ -1215,6 +2317,20 @@ impl VisualCfg {
         if let Ok(updated) = toml::Value::Table(current).try_into::<Self>() {
             *self = updated;
         }
+    }
+
+    /// Nombres de los ajustes que no valen lo mismo en `self` y en `other`.
+    pub fn changed_keys(&self, other: &Self) -> Vec<String> {
+        if self == other {
+            return Vec::new();
+        }
+        let (Ok(toml::Value::Table(a)), Ok(toml::Value::Table(b))) =
+            (toml::Value::try_from(self), toml::Value::try_from(other))
+        else {
+            return Vec::new();
+        };
+        let keys = a.keys().chain(b.keys().filter(|k| !a.contains_key(*k)));
+        keys.filter(|k| a.get(*k) != b.get(*k)).cloned().collect()
     }
 
     /// Los ajustes `keys` valen lo mismo en `self` y en `other`.
@@ -1252,25 +2368,115 @@ impl VisualCfg {
             xmarks_sparkles: XMARKS_SPARKLES, particles_tension: PARTICLES_TENSION,
             particles_shock: PARTICLES_SHOCK, particles_links: PARTICLES_LINKS,
             corona_speed: CORONA_SPEED, corona_amplitude: CORONA_AMPLITUDE,
-            corona_flare: CORONA_FLARE, spike_speed: SPIKE_SPEED, spike_amplitude: SPIKE_AMPLITUDE,
+            corona_flare: CORONA_FLARE,
             sphere_speed: SPHERE_SPEED, sphere_bulge: SPHERE_BULGE, sphere_density: SPHERE_DENSITY,
             sphere_tip: SPHERE_TIP, pull_slide: PULL_SLIDE, pull_radius: PULL_RADIUS,
             attractor_speed: ATTRACTOR_SPEED, lorenz_rho: LORENZ_RHO, rossler_c: ROSSLER_C, aizawa_d: AIZAWA_D, thomas_b: THOMAS_B,
             attractor_scale: ATTRACTOR_SCALE, particles_size: PARTICLES_SIZE,
             ambience_density: AMBIENCE_DENSITY, ambience_warp: AMBIENCE_WARP,
+            ambience_ink: AMBIENCE_INK, windmill_ink: WINDMILL_INK,
             spectrum_smoothing: UNIT, beat_sensitivity: UNIT, time_scale: TIME_SCALE,
             bloom_threshold: UNIT, bloom_radius: UNIT, color_cycle: COLOR_CYCLE,
             scene_scale: SCENE_SCALE, offset_x: OFFSET, offset_y: OFFSET, saturation: SATURATION,
             contrast: CONTRAST, tint_amount: UNIT, vignette: UNIT,
+            tunnel_speed: TUNNEL_SPEED,
+            tunnel_curve: TUNNEL_CURVE,
+            terrain_speed: TERRAIN_SPEED,
+            terrain_height: TERRAIN_HEIGHT,
+            fireworks_size: FIREWORKS_SIZE,
+            fireworks_gravity: FIREWORKS_GRAVITY,
+            galaxy_twist: GALAXY_TWIST,
+            galaxy_speed: GALAXY_SPEED,
+            galaxy_tilt: GALAXY_TILT,
+            cymatics_detail: CYMATICS_DETAIL,
+            cymatics_shake: CYMATICS_SHAKE,
+            metaballs_size: METABALLS_SIZE,
+            metaballs_speed: METABALLS_SPEED,
+            aurora_speed: AURORA_SPEED,
+            aurora_height: AURORA_HEIGHT,
+            fractal_speed: FRACTAL_SPEED,
+            fractal_zoom: FRACTAL_ZOOM,
+            ink_flow: INK_FLOW,
+            ink_swirl: INK_SWIRL,
+            particles_tilt: PARTICLES_TILT,
+            silk_speed: SILK_SPEED,
+            silk_curl: SILK_CURL,
+            silk_burst: SILK_BURST,
+            shapes_spin: SHAPES_SPIN,
+            shapes_hold: SHAPES_HOLD,
+            shapes_scatter: SHAPES_SCATTER,
+            flock_speed: FLOCK_SPEED,
+            flock_cohesion: FLOCK_COHESION,
+            flock_scare: FLOCK_SCARE,
+            spectrum_height: SPECTRUM_HEIGHT,
+            spectrum_gap: SPECTRUM_GAP,
+            spectrum_spin: SPECTRUM_SPIN,
+            flames_rise: FLAMES_RISE,
+            flames_sway: FLAMES_SWAY,
+            flames_sparks: FLAMES_SPARKS,
+            honeycomb_tilt: HONEYCOMB_TILT,
+            honeycomb_spin: HONEYCOMB_SPIN,
+            honeycomb_wave: HONEYCOMB_WAVE,
+            plen_spin: PLEN_SPIN,
+            plen_height: PLEN_HEIGHT,
+            spirograph_ratio: SPIROGRAPH_RATIO,
+            spirograph_offset: SPIROGRAPH_OFFSET,
+            spirograph_speed: SPIROGRAPH_SPEED,
+            bolts_jag: BOLTS_JAG,
+            bolts_life: BOLTS_LIFE,
+            bolts_sparks: BOLTS_SPARKS,
+            pipes_speed: PIPES_SPEED,
+            pipes_size: PIPES_SIZE,
+            pipes_fill: PIPES_FILL,
+            pipes_spin: PIPES_SPIN,
+            staytrue_size: STAYTRUE_SIZE,
+            staytrue_flap: STAYTRUE_FLAP,
+            staytrue_waves: STAYTRUE_WAVES,
+            staytrue_speed: STAYTRUE_SPEED,
+            image_size: IMAGE_SIZE,
+            image_scatter: IMAGE_SCATTER,
         );
         clamp_u!(self,
             line_count: LINE_COUNT, grid_tile_rows: GRID_ROWS, ring_bands: RING_BANDS,
             ring_steps: RING_STEPS, alchemy_complexity: ALCHEMY_COMPLEXITY,
             alchemy_particles: ALCHEMY_PARTICLES, niagara_steps: NIAGARA_STEPS,
             windmill_edge_lines: WINDMILL_EDGE_LINES, particles_grid: PARTICLES_GRID,
-            corona_rays: CORONA_RAYS, spike_rays: SPIKE_RAYS, sphere_rings: SPHERE_RINGS,
+            corona_shape: CORONA_SHAPE, corona_rays: CORONA_RAYS, sphere_rings: SPHERE_RINGS,
             pull_peaks: PULL_PEAKS, pull_texture: PULL_TEXTURE,
             attractor_trails: ATTRACTOR_TRAILS,
+            tunnel_sides: TUNNEL_SIDES,
+            fireworks_sparks: FIREWORKS_SPARKS,
+            galaxy_stars: GALAXY_STARS,
+            galaxy_arms: GALAXY_ARMS,
+            cymatics_mode: CYMATICS_MODE,
+            cymatics_grains: CYMATICS_GRAINS,
+            metaballs_count: METABALLS_COUNT,
+            aurora_curtains: AURORA_CURTAINS,
+            fractal_detail: FRACTAL_DETAIL,
+            ink_jets: INK_JETS,
+            silk_threads: SILK_THREADS,
+            shapes_points: SHAPES_POINTS,
+            flock_birds: FLOCK_BIRDS,
+            spectrum_shape: SPECTRUM_SHAPE,
+            spectrum_layout: SPECTRUM_LAYOUT,
+            spectrum_bars: SPECTRUM_BARS,
+            leds_rows: LEDS_ROWS,
+            honeycomb_rings: HONEYCOMB_RINGS,
+            plen_turns: PLEN_TURNS,
+            plen_petals: PLEN_PETALS,
+            plen_jets: PLEN_JETS,
+            spirograph_figure: SPIROGRAPH_FIGURE,
+            spirograph_petals: SPIROGRAPH_PETALS,
+            bolts_origin: BOLTS_ORIGIN,
+            bolts_branches: BOLTS_BRANCHES,
+            pipes_count: PIPES_COUNT,
+            pipes_joints: PIPES_JOINTS,
+            staytrue_style: STAYTRUE_STYLE,
+            mesh_style: MESH_STYLE,
+            mesh_detail: MESH_DETAIL,
+            image_points: IMAGE_POINTS,
+            image_effect: IMAGE_EFFECT,
+            image_colors: IMAGE_COLORS,
         );
         // El tono da la vuelta en vez de topar.
         self.hue_shift =
@@ -1284,11 +2490,35 @@ mod tests {
 
     #[test]
     fn engines_follow_enum_order() {
-        for (i, engine) in VisualPreset::all().into_iter().enumerate() {
-            assert_eq!(engine as usize, i);
+        for engine in VisualPreset::all() {
             let value = toml::Value::try_from(engine).unwrap();
             assert_eq!(value.as_str(), Some(engine.key()), "{engine:?}");
             assert_eq!(VisualPreset::from_alias(engine.key()), Some(engine));
+        }
+        let mut order = VisualPreset::all().map(|engine| engine as usize);
+        order.sort_unstable();
+        assert!(order.into_iter().eq(0..ENGINES.len()), "falta o se repite un motor");
+    }
+
+    #[test]
+    fn gallery_order_follows_groups() {
+        let grouped: Vec<_> = SceneGroup::all().into_iter().flat_map(SceneGroup::engines).collect();
+        assert_eq!(grouped, VisualPreset::all());
+        assert_eq!(SceneGroup::Bars.engines().count(), 5);
+        assert_eq!(SceneGroup::Plenoptic.engines().count(), 5);
+    }
+
+    /// Dentro de «Esferas» no va «Esfera pulso»: el grupo ya lo dice. Y como
+    /// el nombre también sale sin su grupo, no se repite entre escenas.
+    #[test]
+    fn names_do_not_repeat_their_group() {
+        let mut seen = std::collections::HashSet::new();
+        for engine in VisualPreset::all() {
+            let (name, group) =
+                (engine.name().to_lowercase(), engine.group().name().to_lowercase());
+            let single = group.strip_suffix("es").or(group.strip_suffix('s')).unwrap_or(&group);
+            assert!(!name.contains(single), "{group} -> {name}");
+            assert!(seen.insert(name), "{engine:?} repite nombre");
         }
     }
 

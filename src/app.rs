@@ -9,8 +9,9 @@ use crate::audio::{
     AnalysisFrame, AnalysisSettings, Analyzer, AudioApp, AudioEngine, CaptureState, FakeAudio,
     SAMPLE_RATE,
 };
-use crate::config::{CaptureMode, Config, VisualCfg, VisualPreset, WindowMode, env_var};
+use crate::config::{CaptureMode, Config, VisualPreset, WindowMode, env_var};
 use crate::hotkeys::{HotkeyAction, Hotkeys};
+use crate::picture::{self, ImageData};
 use crate::platform::{self, RectI, SpotifyWindow};
 use crate::preset::{EXPORT_EXTENSION, ImportOutcome, PresetStore, builtin_id};
 use crate::render;
@@ -275,7 +276,7 @@ impl VeeetApp {
             !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_down(egui::Key::C));
         let factory;
         let visual = if self.comparing {
-            factory = crate::config::VisualCfg::defaults_for(self.config.visual.preset);
+            factory = self.config.visual.factory();
             &factory
         } else {
             &self.config.visual
@@ -936,7 +937,7 @@ impl VeeetApp {
             }
             MenuAction::RestoreFactory => {
                 self.history.push(Snapshot::of(&self.config));
-                self.config.visual = VisualCfg::defaults_for(self.config.visual.preset);
+                self.config.visual = self.config.visual.factory();
                 self.set_notice("Valores de fábrica: guarda si te quedas con ellos");
             }
             MenuAction::SaveSceneAsNew => {
@@ -982,6 +983,15 @@ impl VeeetApp {
                 }
             }
             MenuAction::ExportPreset(id) => self.export_preset(&id),
+            MenuAction::PickImage => {
+                let file = rfd::FileDialog::new()
+                    .set_title("Elegir la imagen de la escena")
+                    .add_filter("Imágenes", &picture::EXTENSIONS)
+                    .pick_file();
+                if let Some(file) = file {
+                    self.set_image(&file);
+                }
+            }
             MenuAction::ImportPresets => {
                 let files = rfd::FileDialog::new()
                     .set_title("Importar presets de Veeet")
@@ -1136,6 +1146,48 @@ impl VeeetApp {
         }
     }
 
+    /// Pone la imagen del archivo en la escena activa si es Imagen y se puede
+    /// editar; si no, crea una escena propia con ella.
+    fn set_image(&mut self, path: &std::path::Path) {
+        let image = match ImageData::open(path) {
+            Ok(image) => image,
+            Err(err) => {
+                log::warn!("No se pudo abrir {}: {err:#}", path.display());
+                self.set_notice("No se pudo abrir esa imagen");
+                return;
+            }
+        };
+        let active = self.presets.active();
+        if self.config.visual.preset == VisualPreset::Image && active.params_editable() {
+            self.history.push(Snapshot::of(&self.config));
+            self.config.visual.image = image;
+            self.set_notice("Imagen puesta sin guardar");
+        } else {
+            self.presets.sync_params(&self.config.visual);
+            let name = path.file_stem().map(|name| name.to_string_lossy().into_owned());
+            let id = self.presets.create_from_image(&name.unwrap_or_default(), image);
+            self.select_preset(&id, true);
+            self.set_notice("Escena nueva con tu imagen");
+        }
+        self.menu_tab = MenuTab::Preset;
+    }
+
+    /// Lo que se suelta en la ventana: presets, o una imagen para la escena.
+    fn drop_files(&mut self, files: &[std::path::PathBuf]) {
+        let is = |path: &std::path::Path, list: &[&str]| {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+            list.iter().any(|e| ext.eq_ignore_ascii_case(e))
+        };
+        // Un preset exportado trae su miniatura al lado: si vienen juntos, el
+        // PNG no es una foto que poner.
+        let presets: Vec<_> =
+            files.iter().filter(|path| !is(path, &picture::EXTENSIONS)).cloned().collect();
+        match files.first() {
+            Some(picture) if presets.is_empty() => self.set_image(picture),
+            _ => self.import_files(&presets),
+        }
+    }
+
     /// Instala archivos de preset en la galería y activa el último.
     fn import_files(&mut self, files: &[std::path::PathBuf]) {
         if files.is_empty() {
@@ -1256,7 +1308,7 @@ impl eframe::App for VeeetApp {
             && !self.config.mode.is_advanced()
             && (self.config.mode == WindowMode::Windowed
                 || (self.config.mode == WindowMode::Fullscreen && self.ui_visible(now)));
-        // Soltar archivos de preset sobre la ventana los importa.
+        // Soltar archivos sobre la ventana importa presets o pone una imagen.
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -1266,7 +1318,7 @@ impl eframe::App for VeeetApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            self.import_files(&dropped);
+            self.drop_files(&dropped);
             self.show_menu = true;
             self.last_ui_interaction = now;
         }

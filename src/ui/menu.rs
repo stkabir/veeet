@@ -9,8 +9,8 @@ use eframe::egui::{
 };
 
 use super::theme::{
-    BRAND_BLUE, BRAND_CYAN, INK, INK_MUTED, INK_SOFT, ON_ACCENT, SLATE, apply_style, body, display,
-    hairline, mono,
+    BRAND_BLUE, BRAND_CYAN, BRAND_VIOLET, INK, INK_MUTED, INK_SOFT, ON_ACCENT, SLATE, apply_style,
+    body, display, hairline, mono,
 };
 use super::widgets::{Glyph, draw_preset_icon, paint_glyph};
 use crate::config::VisualPreset;
@@ -141,6 +141,22 @@ pub fn action(ui: &mut Ui, lead: Lead, label: &str, value: &str) -> bool {
 
 /// Una de varias. La elegida va en el color de lo activo y con palomita.
 pub fn choice(ui: &mut Ui, lead: Lead, label: &str, selected: bool) -> bool {
+    pick(ui, lead, label, selected, false).clicked()
+}
+
+/// Una escena: icono del motor y nombre. `edited` le pone el punto de los
+/// cambios sin guardar.
+pub fn scene(
+    ui: &mut Ui,
+    engine: VisualPreset,
+    name: &str,
+    selected: bool,
+    edited: bool,
+) -> Response {
+    pick(ui, Lead::Engine(engine), name, selected, edited)
+}
+
+fn pick(ui: &mut Ui, lead: Lead, label: &str, selected: bool, edited: bool) -> Response {
     let (rect, response, lit) = slot(ui, ITEM_HEIGHT);
     let color = if selected { BRAND_CYAN } else { ink(lit) };
     let mut text = row(ui, rect, lit, lead, color);
@@ -150,10 +166,14 @@ pub fn choice(ui: &mut Ui, lead: Lead, label: &str, selected: bool) -> bool {
         ui.painter().add(Shape::line(check, Stroke::new(1.6, color)));
         text.max.x -= 20.0;
     }
+    if edited {
+        ui.painter().circle_filled(text.right_center() - vec2(4.0, 0.0), 3.0, BRAND_VIOLET);
+        text.max.x -= 14.0;
+    }
     text_in(ui, text, label, body(12.5), color, Align::Min);
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, selected, label));
-    response.clicked()
+    response
 }
 
 /// Opción que se prende y se apaga: el interruptor no se confunde con elegir
@@ -215,7 +235,7 @@ pub fn group(
         .show(ui, &response, |ui| {
             style(ui);
             ui.set_width(SUBMENU_WIDTH);
-            ScrollArea::vertical().max_height(max_height(ui).min(360.0)).show(ui, add);
+            ScrollArea::vertical().max_height(max_height(ui).min(430.0)).show(ui, add);
         })
         .is_some();
     let lit = lit || open;
@@ -232,8 +252,8 @@ pub fn group(
     text.max.x = place.left();
     text_in(ui, text, label, body(12.5), color, Align::Min);
     let enabled = ui.is_enabled();
-    response
-        .widget_info(|| WidgetInfo::labeled(Role::Button, enabled, format!("{label}: {value}")));
+    let spoken = if value.is_empty() { label.to_owned() } else { format!("{label}: {value}") };
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, &spoken));
 }
 
 pub fn line(ui: &mut Ui) {

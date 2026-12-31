@@ -31,7 +31,8 @@ pub struct AmbienceParams {
     pub density: f32,
     /// Turbulencia del warping (1 = normal).
     pub warp: f32,
-    pub _pad: f32,
+    /// 1 = el gas se arrastra con el mapa del fluido (`ambience_ink`).
+    pub ink: f32,
     pub color_a: [f32; 4],
     pub color_b: [f32; 4],
     pub color_c: [f32; 4],
@@ -121,7 +122,7 @@ impl AmbienceMotion {
             brightness: cfg.ambience_brightness,
             density: cfg.ambience_density,
             warp: cfg.ambience_warp,
-            _pad: 0.0,
+            ink: if cfg.ambience_ink > 0.0 { 1.0 } else { 0.0 },
             color_a: color(0),
             color_b: color(1),
             color_c: color(2),

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod fx;
+mod stage;
 
 use bytemuck::{Pod, Zeroable};
 use eframe::egui;
@@ -13,6 +14,7 @@ use crate::visual::{VisualCfg, VisualPreset};
 
 use super::alchemy::{AlchemyMotion, FeedbackParams};
 use super::ambience::{AmbienceMotion, AmbienceParams};
+use super::fields::{self, FieldMotion, FieldParams};
 use super::palette;
 
 const MAX_VERTICES: usize = 120_000;
@@ -141,6 +143,8 @@ struct Offscreen {
     feedback_views: [wgpu::TextureView; 2],
     /// `feedback_binds[i]` lee `feedback_views[i]` (frame anterior) y la escena.
     feedback_binds: [wgpu::BindGroup; 2],
+    /// Los mismos dos feedbacks, para leerlos desde Ambiente.
+    ink_map_binds: [wgpu::BindGroup; 2],
     bright_view: wgpu::TextureView,
     h_views: Vec<wgpu::TextureView>,
     v_views: Vec<wgpu::TextureView>,
@@ -232,11 +236,24 @@ pub struct WaveRenderer {
     ambience_params: AmbienceParams,
     /// La escena es el shader de pantalla completa de Ambiente.
     ambience: bool,
+    /// Metaballs, Aurora, Fractal y Tinta: un pipeline por shader.
+    field_pipelines: Vec<wgpu::RenderPipeline>,
+    field_buffer: wgpu::Buffer,
+    field_bind: wgpu::BindGroup,
+    field_motion: FieldMotion,
+    field_params: FieldParams,
+    /// Cuál de `field_pipelines` pinta la escena, si es una de ellas.
+    field: Option<usize>,
+    /// La imagen de la escena (Ambiente o Molino) fluye como tinta.
+    ink_scene: bool,
     /// Ciclo de modos de Alquimia.
     alchemy_motion: AlchemyMotion,
     /// Estado de los presets con feedback (Anillo, Ocean Mist, Scope,
     /// Battery, Huracán).
     fx: fx::FxState,
+    /// Estado de Túnel, Terreno, Fuegos artificiales, Galaxia, Cimática,
+    /// Partículas, Seda, Formas y Parvada.
+    stage: stage::StageState,
     /// Parámetros del feedback de GPU del preset activo, si lo usa.
     feedback_params: FeedbackParams,
     feedback_active: bool,
@@ -295,6 +312,11 @@ impl WaveRenderer {
         let ambience_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("veeet ambience shader"),
             source: wgpu::ShaderSource::Wgsl(fullscreen_shader!("ambience.wgsl").into()),
+        });
+
+        let fields_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("veeet fields shader"),
+            source: wgpu::ShaderSource::Wgsl(fullscreen_shader!("fields.wgsl").into()),
         });
 
         let samples = if adapter
@@ -380,7 +402,7 @@ impl WaveRenderer {
                 immediate_size: 0,
             });
 
-        // ambience.wgsl: amb (0).
+        // ambience.wgsl: amb (grupo 0) y el mapa del fluido (grupo 1).
         let ambience_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("veeet ambience layout"),
             entries: &[uniform_entry(0)],
@@ -388,9 +410,27 @@ impl WaveRenderer {
         let ambience_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("veeet ambience layout"),
-                bind_group_layouts: &[Some(&ambience_layout)],
+                bind_group_layouts: &[Some(&ambience_layout), Some(&copy_layout)],
                 immediate_size: 0,
             });
+
+        // fields.wgsl: su uniform (grupo 0) y, en los pases de tinta, el cuadro
+        // anterior con los mismos bindings del feedback (grupo 1).
+        let field_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("veeet fields layout"),
+            entries: &[uniform_entry(0)],
+        });
+        let field_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("veeet fields layout"),
+                bind_group_layouts: &[Some(&field_layout)],
+                immediate_size: 0,
+            });
+        let ink_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("veeet ink layout"),
+            bind_group_layouts: &[Some(&field_layout), Some(&alchemy_layout)],
+            immediate_size: 0,
+        });
 
         let line_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("veeet line layout"),
@@ -551,6 +591,22 @@ impl WaveRenderer {
             Some(wgpu::BlendState::REPLACE),
         );
 
+        let field_pipelines = fields::ENTRIES
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                fullscreen_pipeline(
+                    device,
+                    entry,
+                    if i >= fields::INK { &ink_pipeline_layout } else { &field_pipeline_layout },
+                    &fields_shader,
+                    entry,
+                    wgpu::TextureFormat::Rgba16Float,
+                    Some(wgpu::BlendState::REPLACE),
+                )
+            })
+            .collect();
+
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("veeet sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -607,6 +663,16 @@ impl WaveRenderer {
             }],
         });
 
+        let field_buffer = make_uniform("veeet fields", size_of::<FieldParams>() as u64);
+        let field_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("veeet fields bind"),
+            layout: &field_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: field_buffer.as_entire_binding(),
+            }],
+        });
+
         let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("veeet vertices"),
             size: (MAX_VERTICES * size_of::<Vertex>()) as u64,
@@ -660,8 +726,16 @@ impl WaveRenderer {
             ambience_motion: AmbienceMotion::new(),
             ambience_params: AmbienceParams::zeroed(),
             ambience: false,
+            field_pipelines,
+            field_buffer,
+            field_bind,
+            field_motion: FieldMotion::new(),
+            field_params: FieldParams::zeroed(),
+            field: None,
+            ink_scene: false,
             alchemy_motion: AlchemyMotion::new(),
             fx: fx::FxState::new(),
+            stage: stage::StageState::new(),
             feedback_params: FeedbackParams::zeroed(),
             feedback_active: false,
             last_preset: None,
@@ -687,6 +761,7 @@ impl WaveRenderer {
             self.feedback_clear = true;
             self.last_preset = Some(cfg.preset);
             self.fx.enter();
+            self.stage.enter();
         }
         match cfg.preset {
             VisualPreset::WavyForm3 => {
@@ -698,20 +773,23 @@ impl WaveRenderer {
             VisualPreset::Ambience => {
                 self.update_ambience(analysis, cfg, dt);
             }
+            // La membrana líquida es una malla rellena, no partículas.
+            VisualPreset::Gravity if cfg.pull_texture == 1 => {
+                let frame = fx::Frame { analysis, cfg, width, height, time, dt, ppp };
+                self.feedback_params = self.fx.build(&mut self.scene, &frame);
+            }
             VisualPreset::WaveRing
             | VisualPreset::Scope
             | VisualPreset::Niagara
             | VisualPreset::Windmill
             | VisualPreset::XMarks
-            | VisualPreset::Particles
             | VisualPreset::Corona
-            | VisualPreset::Spikes
-            | VisualPreset::SphereBubble
-            | VisualPreset::SpherePulse
-            | VisualPreset::Gravity
             | VisualPreset::PlenCircles
             | VisualPreset::PlenLines
             | VisualPreset::PlenBars
+            | VisualPreset::PlenSpiral
+            | VisualPreset::PlenFlower
+            | VisualPreset::PlenFountain
             | VisualPreset::Lorenz
             | VisualPreset::Rossler
             | VisualPreset::Aizawa
@@ -719,9 +797,54 @@ impl WaveRenderer {
                 let frame = fx::Frame { analysis, cfg, width, height, time, dt, ppp };
                 self.feedback_params = self.fx.build(&mut self.scene, &frame);
             }
+            VisualPreset::SphereBubble
+            | VisualPreset::SpherePulse
+            | VisualPreset::Gravity
+            | VisualPreset::Particles
+            | VisualPreset::Silk
+            | VisualPreset::Shapes
+            | VisualPreset::Flock
+            | VisualPreset::Spectrum
+            | VisualPreset::Leds
+            | VisualPreset::Flames
+            | VisualPreset::Honeycomb
+            | VisualPreset::Spirograph
+            | VisualPreset::Bolts
+            | VisualPreset::Pipes
+            | VisualPreset::StayTrue
+            | VisualPreset::Image
+            | VisualPreset::Tunnel
+            | VisualPreset::Terrain
+            | VisualPreset::Fireworks
+            | VisualPreset::Galaxy
+            | VisualPreset::Cymatics
+            | VisualPreset::MeshBubble
+            | VisualPreset::MeshPulse
+            | VisualPreset::MeshSheet
+            | VisualPreset::MeshShapes => {
+                let frame = fx::Frame { analysis, cfg, width, height, time, dt, ppp };
+                self.feedback_params = self.stage.build(&mut self.scene, &frame);
+            }
+            VisualPreset::Metaballs
+            | VisualPreset::Aurora
+            | VisualPreset::Fractal
+            | VisualPreset::Ink => {
+                self.update_field(analysis, cfg, dt, width / height);
+            }
         }
+        let ink_scene = fields::ink_amount(cfg) > 0.0;
+        if ink_scene {
+            self.update_field(analysis, cfg, dt, width / height);
+            // El mapa del fluido de Ambiente empieza sin arrastre.
+            self.feedback_clear |= !self.ink_scene && cfg.preset == VisualPreset::Ambience;
+        }
+        self.ink_scene = ink_scene;
         self.ambience = cfg.preset == VisualPreset::Ambience;
-        self.feedback_active = cfg.preset.info().feedback;
+        self.field = fields::entry(cfg.preset);
+        // De los estilos de Stay True, solo las ondas dejan estela.
+        let rings = cfg.preset == VisualPreset::StayTrue && cfg.staytrue_style == 3;
+        self.feedback_clear |= rings && !self.feedback_active;
+        self.feedback_active = cfg.preset.info().feedback || rings;
         if self.feedback_active {
             // Los parámetros del feedback están pensados por cuadro de 60 fps.
             // A más fps se inyecta y se difumina más seguido: se reparte
@@ -860,6 +983,14 @@ impl WaveRenderer {
         ];
         self.scratch = tri;
         self.ambience_params = self.ambience_motion.update(dt, analysis, cfg, bands);
+    }
+
+    /// Avanza el fluido, las gotas o la fase de las escenas de `fields.rs`.
+    fn update_field(&mut self, analysis: &AnalysisFrame, cfg: &VisualCfg, dt: f32, aspect: f32) {
+        let mut bands = std::mem::take(&mut self.scratch);
+        resample_bands(&analysis.bands, 16, &mut bands);
+        self.field_params = self.field_motion.update(dt, aspect, analysis, cfg, &bands);
+        self.scratch = bands;
     }
 
     /// Alquimia: curvas tipo rosa/Lissajous moduladas por graves, medios y
@@ -1112,6 +1243,8 @@ impl WaveRenderer {
             &self.bloom_buffer,
         );
         let copy_bind = create_copy_bind(device, &self.copy_layout, &h_views[0], &self.sampler);
+        let ink_map_binds = [&feedback_a_view, &feedback_b_view]
+            .map(|map| create_copy_bind(device, &self.copy_layout, map, &self.sampler));
         let final_bind = create_final_bind(
             device,
             &self.final_layout,
@@ -1130,6 +1263,7 @@ impl WaveRenderer {
             feedback_textures: [feedback_a, feedback_b],
             feedback_views: [feedback_a_view, feedback_b_view],
             feedback_binds,
+            ink_map_binds,
             bright_view,
             h_views,
             v_views,
@@ -1249,17 +1383,52 @@ impl WaveRenderer {
             }
         }
 
+        if self.field.is_some() || self.ink_scene {
+            let params =
+                FieldParams { resolution: [width as f32, height as f32], ..self.field_params };
+            queue.write_buffer(&self.field_buffer, 0, bytemuck::bytes_of(&params));
+        }
+        if let Some(entry) = self.field.filter(|&entry| entry != fields::INK) {
+            fullscreen_pass(
+                encoder,
+                &self.field_pipelines[entry],
+                &off.scene_view,
+                &self.field_bind,
+                wgpu::LoadOp::Clear(clear),
+                "veeet fields",
+            );
+        }
+
+        if self.feedback_clear && (self.feedback_active || self.ink_scene) {
+            for view in &off.feedback_views {
+                clear_pass(encoder, view, "veeet alchemy clear");
+            }
+            self.feedback_clear = false;
+        }
+
         if self.ambience {
+            if self.ink_scene {
+                let prev = self.feedback_index;
+                fullscreen_pass_with(
+                    encoder,
+                    &self.field_pipelines[fields::INK_MAP],
+                    &off.feedback_views[1 - prev],
+                    &[&self.field_bind, &off.feedback_binds[prev]],
+                    wgpu::LoadOp::Clear(clear),
+                    "veeet ink map",
+                );
+                self.feedback_index = 1 - prev;
+            }
             let params = AmbienceParams {
                 resolution: [width as f32, height as f32],
                 ..self.ambience_params
             };
             queue.write_buffer(&self.ambience_buffer, 0, bytemuck::bytes_of(&params));
-            fullscreen_pass(
+            fullscreen_pass_with(
                 encoder,
                 &self.ambience_pipeline,
                 &off.scene_view,
-                &self.ambience_bind,
+                &[&self.ambience_bind, &off.ink_map_binds[self.feedback_index]],
                 wgpu::LoadOp::Clear(clear),
                 "veeet ambience",
             );
@@ -1271,19 +1440,34 @@ impl WaveRenderer {
                 ..self.feedback_params
             };
             queue.write_buffer(&self.alchemy_buffer, 0, bytemuck::bytes_of(&params));
-            if self.feedback_clear {
-                for view in &off.feedback_views {
-                    clear_pass(encoder, view, "veeet alchemy clear");
-                }
-                self.feedback_clear = false;
+            let mut prev = self.feedback_index;
+            if self.ink_scene {
+                // Molino: la nube fluye antes de su feedback de siempre, así
+                // la franja y las aspas de este cuadro quedan nítidas.
+                fullscreen_pass_with(
+                    encoder,
+                    &self.field_pipelines[fields::INK_MOVE],
+                    &off.feedback_views[1 - prev],
+                    &[&self.field_bind, &off.feedback_binds[prev]],
+                    wgpu::LoadOp::Clear(clear),
+                    "veeet ink move",
+                );
+                prev = 1 - prev;
             }
-            let prev = self.feedback_index;
             let next = 1 - prev;
-            fullscreen_pass(
+            let feedback = &off.feedback_binds[prev];
+            // Tinta trae su propio paso: mueve el cuadro anterior como fluido.
+            let ink = self.field == Some(fields::INK);
+            let (pipeline, binds): (_, &[&wgpu::BindGroup]) = if ink {
+                (&self.field_pipelines[fields::INK], &[&self.field_bind, feedback])
+            } else {
+                (&self.alchemy_pipeline, &[feedback])
+            };
+            fullscreen_pass_with(
                 encoder,
-                &self.alchemy_pipeline,
+                pipeline,
                 &off.feedback_views[next],
-                &off.feedback_binds[prev],
+                binds,
                 wgpu::LoadOp::Clear(clear),
                 "veeet alchemy feedback",
             );
@@ -1755,6 +1939,18 @@ fn fullscreen_pass(
     load: wgpu::LoadOp<wgpu::Color>,
     label: &str,
 ) {
+    fullscreen_pass_with(encoder, pipeline, target, &[bind_group], load, label);
+}
+
+/// Pase de pantalla completa con varios bind groups (0, 1, …).
+fn fullscreen_pass_with(
+    encoder: &mut wgpu::CommandEncoder,
+    pipeline: &wgpu::RenderPipeline,
+    target: &wgpu::TextureView,
+    bind_groups: &[&wgpu::BindGroup],
+    load: wgpu::LoadOp<wgpu::Color>,
+    label: &str,
+) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1766,7 +1962,9 @@ fn fullscreen_pass(
         ..Default::default()
     });
     pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, bind_group, &[]);
+    for (i, bind_group) in (0..).zip(bind_groups) {
+        pass.set_bind_group(i, *bind_group, &[]);
+    }
     pass.draw(0..3, 0..1);
 }
 
@@ -1925,7 +2123,7 @@ fn scale_rgb3(c: [f32; 3], k: f32) -> [f32; 3] {
 mod tests {
     use super::*;
 
-    /// Las 15 escenas se construyen y se pintan sin ventana: atrapa WGSL
+    /// Todas las escenas se construyen y se pintan sin ventana: atrapa WGSL
     /// inválido, errores de validación de wgpu y pánicos de la geometría
     /// (también con un análisis vacío). Sin adaptador gráfico se omite.
     #[test]
@@ -1971,8 +2169,37 @@ mod tests {
             bands: Vec::new(),
             ..AnalysisFrame::default()
         };
-        for engine in VisualPreset::all() {
-            let cfg = VisualCfg::defaults_for(engine);
+        let of = VisualCfg::defaults_for;
+        let variants = [
+            VisualCfg { corona_shape: 1, ..of(VisualPreset::Corona) },
+            VisualCfg { ambience_ink: 0.0, ..of(VisualPreset::Ambience) },
+            VisualCfg { windmill_ink: 0.0, ..of(VisualPreset::Windmill) },
+            VisualCfg { cymatics_mode: 0, ..of(VisualPreset::Cymatics) },
+            VisualCfg { cymatics_mode: 2, ..of(VisualPreset::Cymatics) },
+            VisualCfg { particles_links: 0.0, ..of(VisualPreset::Particles) },
+            VisualCfg { pull_texture: 1, ..of(VisualPreset::Gravity) },
+            VisualCfg { spirograph_figure: 1, ..of(VisualPreset::Spirograph) },
+            VisualCfg { bolts_origin: 1, ..of(VisualPreset::Bolts) },
+            VisualCfg { bolts_origin: 2, ..of(VisualPreset::Bolts) },
+            VisualCfg { pipes_joints: 0, ..of(VisualPreset::Pipes) },
+            VisualCfg { staytrue_style: 1, ..of(VisualPreset::StayTrue) },
+            VisualCfg { staytrue_style: 2, ..of(VisualPreset::StayTrue) },
+            VisualCfg { staytrue_style: 3, ..of(VisualPreset::StayTrue) },
+            VisualCfg { staytrue_style: 4, ..of(VisualPreset::StayTrue) },
+            VisualCfg { image_effect: 1, image_colors: 1, ..of(VisualPreset::Image) },
+            VisualCfg { image_effect: 2, ..of(VisualPreset::Image) },
+            VisualCfg { image: Default::default(), ..of(VisualPreset::Image) },
+            VisualCfg { mesh_style: 2, ..of(VisualPreset::MeshBubble) },
+            VisualCfg { mesh_style: 0, ..of(VisualPreset::MeshSheet) },
+        ];
+        let shapes = (0..4).flat_map(|shape| (0..3).map(move |layout| (shape, layout)));
+        let spectrums = shapes.map(|(spectrum_shape, spectrum_layout)| VisualCfg {
+            spectrum_shape,
+            spectrum_layout,
+            spectrum_mirror: spectrum_layout != 1,
+            ..of(VisualPreset::Spectrum)
+        });
+        for cfg in VisualPreset::all().map(of).into_iter().chain(variants).chain(spectrums) {
             for (frame, analysis) in [&loud, &empty, &loud].into_iter().enumerate() {
                 let input = SceneInput {
                     size_px: [w as f32, h as f32],

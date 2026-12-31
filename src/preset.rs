@@ -23,10 +23,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::picture::ImageData;
 use crate::visual::{VisualCfg, VisualPreset};
 
-/// Tamaño máximo de un archivo de preset.
-pub const MAX_FILE_BYTES: u64 = 64 * 1024;
+/// Tamaño máximo de un archivo de preset: alcanza para la imagen más grande
+/// que puede llevar ([`crate::picture::MAX_SIDE`]).
+pub const MAX_FILE_BYTES: u64 = 128 * 1024;
 /// Extensión de los presets exportados.
 pub const EXPORT_EXTENSION: &str = "veeet.toml";
 const MAX_NAME: usize = 60;
@@ -567,6 +569,19 @@ impl PresetStore {
         self.add_user(preset)
     }
 
+    /// Crea una escena propia de Imagen con `image`, llamada `name`.
+    pub fn create_from_image(&mut self, name: &str, image: ImageData) -> String {
+        let engine = VisualPreset::Image;
+        let name = truncate(name.trim(), MAX_NAME);
+        let preset = Preset {
+            name: if name.is_empty() { engine.name().to_string() } else { name },
+            author: default_author(),
+            params: VisualCfg { image, ..VisualCfg::defaults_for(engine) },
+            ..Preset::default()
+        };
+        self.add_user(preset)
+    }
+
     /// Copia editable del preset `index`.
     pub fn duplicate(&mut self, index: usize) -> Option<String> {
         self.flush();
@@ -797,7 +812,8 @@ pub fn parse_preset(text: &str) -> Result<Preset> {
 
 /// Las escenas guardadas con motores que hoy son varios pasan al motor de
 /// su variante: `attractor` (sistema y caos), `sphere` (burbuja/pulso) y
-/// `plenoptic` (círculos/líneas/barras).
+/// `plenoptic` (círculos/líneas/barras). Al revés, `spikes` hoy es una forma
+/// de `corona`.
 fn upgrade_legacy(params: &mut toml::Table) {
     let int = |params: &mut toml::Table, key: &str| {
         params.remove(key).and_then(|v| v.as_integer()).unwrap_or(0)
@@ -831,6 +847,21 @@ fn upgrade_legacy(params: &mut toml::Table) {
             };
             params.insert("preset".into(), key.into());
         }
+        Some("spikes") => {
+            for (old, new) in [
+                ("spike_rays", "corona_rays"),
+                ("spike_speed", "corona_speed"),
+                ("spike_amplitude", "corona_amplitude"),
+            ] {
+                if let Some(value) = params.remove(old) {
+                    params.insert(new.into(), value);
+                }
+            }
+            // Las espigas de antes destellaban siempre con esta fuerza.
+            params.insert("corona_flare".into(), toml::Value::Float(1.0));
+            params.insert("corona_shape".into(), toml::Value::Integer(1));
+            params.insert("preset".into(), "corona".into());
+        }
         _ => {}
     }
 }
@@ -850,12 +881,13 @@ fn legacy_file(engine: VisualPreset) -> Option<&'static str> {
     }
 }
 
-/// Id de un preset de fábrica que cambió de nombre al partirse su motor.
+/// Id de un preset de fábrica que cambió al partirse o fusionarse su motor.
 fn current_id(id: &str) -> &str {
     match id {
         "builtin-attractor" => "builtin-lorenz",
         "builtin-sphere" => "builtin-sphere_bubble",
         "builtin-plenoptic" => "builtin-plen_circles",
+        "builtin-spikes" => "builtin-corona",
         other => other,
     }
 }
@@ -977,6 +1009,42 @@ preset = \"hurricane\"
                 assert!(fields.contains_key(*key), "`{key}` no existe");
             }
         }
+    }
+
+    /// La foto viaja dentro del archivo y restablecer no la quita.
+    #[test]
+    fn image_travels_in_the_file_and_survives_a_reset() {
+        // Ruido: lo que menos se comprime, en la medida más grande.
+        let mut seed = 7_u32;
+        let side = crate::picture::MAX_SIDE;
+        let rgba = (0..side * side * 4)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 24) as u8
+            })
+            .collect();
+        let pixels = crate::picture::Pixels { width: side, height: side, rgba };
+        let photo = ImageData::from_pixels(&pixels).unwrap();
+        let mut store = PresetStore::open(temp_root("image"), "");
+        let id = store.create_from_image("  Mi foto  ", photo.clone());
+        let index = store.find(&id).unwrap();
+        assert_eq!(store.entries()[index].preset.name, "Mi foto");
+
+        let read = read_preset(store.entries()[index].file()).unwrap();
+        assert_eq!(read.params.image, photo);
+        assert_eq!(read.params.image.pixels().unwrap(), pixels);
+
+        let mut edited = read.params.clone();
+        edited.image_size = 2.0;
+        edited.reset_keys(&["image", "image_size"]);
+        assert_eq!(edited.image, photo);
+        assert_eq!(edited.image_size, VisualCfg::defaults_for(VisualPreset::Image).image_size);
+        assert_eq!(edited.factory().image, photo);
+
+        // Dañada, el archivo entero se rechaza.
+        let text = preset_to_string(&read).unwrap();
+        assert!(parse_preset(&text).is_ok());
+        assert!(parse_preset(&text.replacen("image = \"iVBOR", "image = \"iVBOX", 1)).is_err());
     }
 
     #[test]
@@ -1188,6 +1256,26 @@ attractor_rho = 40.0
         )
         .unwrap();
         assert!((p.params.thomas_b - 0.16).abs() < 1e-4);
+    }
+
+    #[test]
+    fn old_spikes_load_as_corona_shape() {
+        let p = parse_preset(
+            "[params]
+preset = \"spikes\"
+line_width = 0.2
+spike_rays = 128
+spike_speed = 0.3
+spike_amplitude = 0.6
+",
+        )
+        .unwrap()
+        .params;
+        assert_eq!((p.preset, p.corona_shape, p.corona_rays), (VisualPreset::Corona, 1, 128));
+        assert_eq!((p.corona_speed, p.corona_amplitude, p.corona_flare), (0.3, 0.6, 1.0));
+        assert_eq!(p.line_width, 0.2);
+        assert_eq!(current_id("builtin-spikes"), "builtin-corona");
+        assert_eq!(VisualPreset::from_alias("spikes"), Some(VisualPreset::Corona));
     }
 
     #[test]

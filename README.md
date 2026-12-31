@@ -1,14 +1,14 @@
 # Veeet
 
 Visualizador de audio reactivo para Windows, escrito en Rust. Captura con WASAPI
-el audio de la app que esté sonando (Spotify, el navegador…) y dibuja quince
-presets sobre wgpu, con el bloom real de
-UnrealBloomPass: **Onda**, **Anillo**, **Partículas**
-y doce recreaciones originales estilo Windows Media Player.
+el audio de la app que esté sonando (Spotify, el navegador…) y dibuja treinta y
+ocho presets sobre wgpu, con el bloom real de
+UnrealBloomPass: **Cuerda**, **Anillo**, **Membrana**,
+recreaciones originales estilo Windows Media Player y muchas más.
 
 **Versión 0.9.2** · Descarga: [veeet.staytruemx.com](https://veeet.staytruemx.com)
 
-![Veeet · Onda](docs/screenshot.png)
+![Veeet · Cuerda](docs/screenshot.png)
 
 ![Veeet · Anillo](docs/ring.png)
 
@@ -34,31 +34,56 @@ y doce recreaciones originales estilo Windows Media Player.
   puede fijar una app concreta o escuchar todo el sistema (ver
   [Fuente de audio](#fuente-de-audio)).
 - Analiza el audio en tiempo real con FFT de 2048 muestras.
-- Quince presets visuales:
-  - **Onda**: la onda de Vizz (Wavy Form Variant #3), con 2 líneas de 1 px superpuestas, color HSL,
+- 48 presets visuales:
+  - **Cuerda**: la onda de Vizz (Wavy Form Variant #3), con 2 líneas de 1 px superpuestas, color HSL,
     Grid Tile y bloom exacto.
   - **Anillo**: anillos de onda concéntricos, uno por rango de frecuencia, con estela
     líquida.
-  - **Partículas**: una malla de puntos que reacciona junta: los graves hinchan el
+  - **Membrana**: una malla de puntos que reacciona junta: los graves hinchan el
     centro, los agudos la hacen vibrar y en cada golpe una onda de choque la recorre.
   - **Corona**: rayos desde el centro que laten con el espectro; en cada golpe un
-    fogonazo empuja la estela hacia afuera. El color recorre la rueda HSL.
-  - **Espigas**: rayos desde el centro que giran con los graves (Bass Spin);
-    el verde-lima clásico ahora recorre la rueda HSL.
-  - **Esfera burbuja** y **Esfera pulso**: wireframe lat/long que se hincha con
-    el espectro; el pulso sube cada zona como montaña con meseta.
-  - **Gravedad**: esfera de picos, en una sola pieza y sin zonas — de un solo
-    color que salta en cada golpe; nace un pico al azar que estira la
-    superficie como espina y jala a los puntos cercanos hacia él; el más
-    fuerte inclina a la esfera entera. Texturas: red de enlaces o membrana
-    líquida.
-  - **Plenóptico círculos**, **líneas** y **barras**: recreación del Plenoptic
-    de WMP, un preset por modo.
+    fogonazo empuja la estela hacia afuera. El color recorre la rueda HSL. Dos
+    formas: **sol** (rayos triangulares con núcleo) y **espigas** (líneas finas
+    que giran con los graves, Bass Spin).
+  - **Burbuja**: hilos de luz que corren por una burbuja; el golpe la
+    salpica y manda una ola por la superficie.
+  - **Pulso**: un corazón de partículas que cada golpe avienta desde el
+    centro y la esfera jala de vuelta; cada zona lanza un chorro con su banda.
+  - **Gravedad**: cada golpe abre un pozo que arranca partículas de la esfera,
+    las hace orbitar y las deja caer. Un solo color, que salta con el golpe.
+    Texturas: partículas o membrana líquida.
+  - **Círculos**, **Líneas** y **Plenóptico** (barras): recreación del Plenoptic
+    de WMP, un preset por modo. El de barras va en el grupo Barras del menú.
+  - **Espiral**, **Flor** y **Fuente**: escenas propias con el mismo
+    humo. La onda se enrolla y el humo entra al centro, abre pétalos con los
+    graves o sale en chorros que caen a los lados.
   - **Atractor**: un sistema caótico dibujándose en vivo (Lorenz, Rössler,
     Aizawa o Thomas) con estela y trayectorias que se trenzan.
   - Recreaciones estilo Windows Media Player: **Alquimia** (Alchemy), **Ambiente**
     (Ambience), **Scope**, **Niagara**, **Windmill** (Ambience · Niagara y Windmill)
     y **X Marca** (inspirada en X Marks the Spot).
+  - **Túnel**, **Terreno**, **Fuegos artificiales**, **Galaxia**, **Cimática**,
+    **Metaballs**, **Aurora**, **Fractal**, **Tinta**, **Seda**, **Formas** y
+    **Parvada**.
+  - **Espectro**: barras, puntos, línea o relleno, en recta, al centro o en
+    círculo, con picos que caen.
+  - **Ecualizador LED**: columnas de segmentos verde, ámbar y rojo con el pico
+    retenido, como un estéreo de los 80.
+  - **Fuego**: una llama por banda; la estela sube y el golpe suelta chispas.
+  - **Panal**: columnas hexagonales en 3D, graves al centro y agudos en la orilla;
+    cada golpe manda una ola hacia afuera.
+  - **Espirógrafo**: una curva de engranes o de péndulos que se dibuja en vivo; el
+    golpe la transforma en otra.
+  - **Rayos**: relámpagos ramificados en cada golpe; los agudos sacan chispas.
+  - **Tuberías**: el laberinto de tubos en 3D de los protectores de pantalla de
+    Windows, hecho desde cero.
+  - **Stay True**: el logo apilado de Stay True. El golpe abre la cuña y separa las
+    tablas; entero, en barras, con contornos que crecen adentro como una gota en el
+    agua, con anillos de sonido que salen de su orilla o en partículas.
+  - **Imagen**: tu foto o logo hecho de puntos de luz (ver
+    [Escena Imagen](#escena-imagen)).
+  - **Gelatina**, **Coraza**, **Red** y **Metamorfosis**: mallas de alambre,
+    sólidas o en facetas (ver [Mallas](#mallas)).
 - **UnrealBloomPass real**: 5 mips, kernels personalizados de Vizz, high-pass,
   composición y mezcla aditiva.
 - Panel de ajustes rediseñado con tarjetas de preset, tipografía propia y pie fijo.
@@ -102,7 +127,7 @@ del crate. Sin el feature `editor` quedan solo el análisis, el render y los pre
 sin dependencias de Windows (WASAPI, atajos, actualizaciones):
 
 ```toml
-veeet = { path = "../music-player", default-features = false }
+veeet = { path = "../veeet", default-features = false }
 ```
 
 `veeet::viz` reúne lo necesario: `Analyzer`, `WaveRenderer` y
@@ -215,11 +240,16 @@ Hay tres clases de presets, cada una en su carpeta de `%APPDATA%\veeet\presets`:
 
 | Carpeta    | Qué guarda                                                                 |
 |------------|----------------------------------------------------------------------------|
-| `builtin\` | Los 21 de fábrica, solo si los cambiaste. **Restablecer** vuelve a fábrica. |
+| `builtin\` | Los 48 de fábrica, solo si los cambiaste. **Restablecer** vuelve a fábrica. |
 | `user\`    | Los tuyos: se crean desde **Mis presets** eligiendo un motor, o duplicando. |
 | `market\`  | Los importados (el marketplace local). Son de solo lectura: duplícalos para editarlos. |
 
 Los cambios se guardan solos un segundo después de soltar el control.
+
+Las escenas van en once grupos: Ondas, Barras, Clásicos, Líquidos, Esferas,
+Plenóptico, Atractores, Partículas, Mallas, Cielo y Viajes. El grupo sale del motor (`SceneGroup` en
+`src/visual.rs`) y no se guarda en el archivo. Rust'n'Roll usa los mismos, así que una
+escena exportada cae ahí en su grupo.
 
 ### Compartir presets
 
@@ -294,29 +324,68 @@ Ajustes propios de cada motor (además de los comunes de arriba):
 
 | Motor     | Ajustes |
 |-----------|---------|
-| Onda      | `sensitivity`, `freq_influence`, `glow`, `line_width`, `line_count` y `variation_speed` (solo con variación > 0), `line_variation`, `camera_z`, `wave_width` |
+| Cuerda    | `sensitivity`, `freq_influence`, `glow`, `line_width`, `line_count` y `variation_speed` (solo con variación > 0), `line_variation`, `camera_z`, `wave_width` |
 | Anillo    | `sensitivity`, `freq_influence`, `fx_glow`, `line_width`, `ring_radius` (hasta 1.5), `ring_inner`, `ring_amplitude`, `ring_bands` (1–16), `ring_rotation` (negativo gira al revés), `ring_trail`, `ring_flow`, `ring_steps` |
 | Alquimia  | `alchemy_trail`, `alchemy_speed`, `alchemy_complexity` (1–12), `alchemy_kaleido`, `alchemy_glow`, `alchemy_size`, `alchemy_particles`, `alchemy_star`, `alchemy_mode_time`, `alchemy_motion` |
-| Ambiente  | `ambience_speed`, `ambience_scale`, `ambience_glow`, `ambience_brightness`, `ambience_morph` (cuánto cambia de forma en cada golpe) |
+| Ambiente  | `ambience_speed`, `ambience_scale`, `ambience_glow`, `ambience_brightness`, `ambience_morph` (cuánto cambia de forma en cada golpe), `ambience_density`, `ambience_warp`, `ambience_ink` (0–1, cuánto fluye como tinta; 0 lo quita) |
 | Trazo     | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `line_width`, `scope_height`, `scope_expand`, `scope_blur` |
 | Niagara   | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `niagara_speed`, `niagara_emit`, `niagara_squeeze`, `niagara_steps`, `niagara_line`, `niagara_continuous` |
-| Molino    | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `windmill_speed` (negativo gira al revés), `windmill_width` (0 pega las aspas), `windmill_join` (1 = las dos ondas van juntas, sin franja negra), `windmill_edge_lines`, `windmill_edge_gap`, `windmill_blur`, `windmill_amplitude` |
+| Molino    | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `windmill_speed` (negativo gira al revés), `windmill_width` (0 pega las aspas), `windmill_join` (1 = las dos ondas van juntas, sin franja negra), `windmill_edge_lines`, `windmill_edge_gap`, `windmill_blur`, `windmill_amplitude`, `windmill_ink` (0–1, cuánto fluye la nube como tinta; 0 lo quita) |
 | X Marca   | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `line_width`, `xmarks_spin` (escala el giro del original; negativo al revés), `xmarks_amplitude` (fracción del alto; el original usa ¼), `xmarks_zoom` (empuje del líquido por cuadro), `xmarks_sparkles` (densidad de cruces en cada golpe) |
-| Partículas | `fx_glow`, `fx_trail`, `particles_grid` (24–128 puntos en el lado corto; el tope total es de ~16 mil), `particles_tension` (regreso al reposo), `particles_shock` (onda de choque en cada golpe; 0 la apaga), `particles_size` (tamaño del punto), `particles_links` (líneas entre vecinos; solo con mallas chicas) |
-| Corona    | `sensitivity`, `fx_glow`, `fx_trail`, `corona_rays` (8–128), `corona_speed` (giro; negativo al revés), `corona_amplitude` (estiramiento), `corona_flare` (fogonazo en el golpe) |
-| Espigas   | `sensitivity`, `fx_glow`, `fx_trail`, `line_width`, `spike_rays` (8–128), `spike_speed` (giro; los graves lo aceleran), `spike_amplitude` |
-| Esfera burbuja / pulso | `sensitivity`, `fx_glow`, `fx_trail`, `sphere_rings` (6–20 zonas), `sphere_density` (0.3–2.5 densidad de puntos), `sphere_speed` (giro), `sphere_bulge` (0–2, montañas con los graves), `sphere_tip` (0.1–1.2 ancho de la meseta; solo en Esfera pulso), `sphere_shuffle` (botón «barajear zonas» del panel: rearma zonas y bandas), `particles_size` (grosor de puntos y red) |
-| Gravedad  | `sensitivity`, `fx_glow`, `fx_trail`, `pull_radius` (0.15–0.6 radio de la esfera), `sphere_density` (0.3–2.5 densidad de puntos), `sphere_speed` (giro), `sphere_bulge` (0–2 «altura del pico»), `sphere_tip` (0.1 aguja – 1.2 montaña, agudeza del pico), `pull_peaks` (1–6 picos vivos a la vez), `pull_slide` (0–1.5 fuerza del jalón tangencial), `pull_texture` (0 red, 1 líquida), `particles_size` (grosor de puntos y red) |
-| Plenóptico círculos / líneas / barras | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `line_width` (no en barras); la velocidad del ciclo de color es `color_cycle` |
+| Membrana  | `sensitivity`, `fx_glow`, `fx_trail`, `particles_grid` (24–128 puntos en el lado corto), `particles_tilt` (0 de frente, 1 casi acostada), `particles_tension` (qué tan rápido se calma), `particles_shock` (fuerza del golpe; 0 lo apaga), `particles_size` (tamaño del punto), `particles_links` (líneas entre vecinos; en 0 caben más puntos) |
+| Corona    | `sensitivity`, `fx_glow`, `fx_trail`, `corona_shape` (0 sol, 1 espigas), `line_width` (solo en espigas), `corona_rays` (8–128), `corona_speed` (giro; negativo al revés), `corona_amplitude` (estiramiento), `corona_flare` (fogonazo en el golpe) |
+| Burbuja / Pulso | `sensitivity`, `fx_glow`, `fx_trail`, `sphere_rings` (6–20 zonas), `sphere_density` (0.3–2.5 densidad de puntos), `sphere_speed` (giro), `sphere_bulge` (0–2, montañas con los graves), `sphere_tip` (0.1–1.2 ancho de la punta; solo en Pulso), `sphere_shuffle` (botón «barajar zonas» del panel: rearma zonas y bandas), `particles_size` (tamaño de la partícula) |
+| Gravedad  | `sensitivity`, `fx_glow`, `fx_trail`, `pull_radius` (0.15–0.6 radio de la esfera), `sphere_density` (0.3–2.5 densidad de puntos), `sphere_speed` (giro), `sphere_bulge` (0–2 «altura del pico»), `sphere_tip` (0.1 aguja – 1.2 montaña, agudeza del pico), `pull_peaks` (1–6 picos vivos a la vez), `pull_slide` (0–1.5 fuerza del jalón tangencial), `pull_texture` (0 partículas, 1 líquida), `particles_size` (tamaño de la partícula) |
+| Círculos / Líneas / Plenóptico (barras) | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `line_width` (no en barras); la velocidad del ciclo de color es `color_cycle` |
+| Espiral   | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `line_width`, `plen_turns` (1–8 vueltas), `plen_spin` (negativo al revés) |
+| Flor      | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `line_width`, `plen_petals` (2–16), `plen_spin` (negativo al revés) |
+| Fuente    | `sensitivity`, `freq_influence`, `fx_glow`, `fx_trail`, `line_width`, `plen_jets` (1–8 por lado), `plen_height` (0.3–1.5) |
 | Lorenz, Rössler, Aizawa, Thomas | `fx_glow`, `fx_trail`, `line_width`, `attractor_trails` (1–3 colas), `attractor_speed` (pasos por frame), `attractor_scale` (tamaño) y su caos propio: `lorenz_rho` (20–60), `rossler_c` (3–8), `aizawa_d` (2.5–4.5), `thomas_b` (0.08–0.30) |
+| Túnel     | `sensitivity`, `fx_glow`, `fx_trail`, `line_width`, `tunnel_speed`, `tunnel_sides` (3–96), `tunnel_curve` (0 recto) |
+| Terreno   | `sensitivity`, `fx_glow`, `line_width`, `terrain_speed`, `terrain_height`, `terrain_sun` |
+| Fuegos artificiales | `fx_glow`, `fx_trail`, `particles_size`, `fireworks_sparks` (40–600), `fireworks_size`, `fireworks_gravity` (0 flotan) |
+| Galaxia   | `sensitivity`, `fx_glow`, `fx_trail`, `particles_size`, `galaxy_stars` (1000–16000), `galaxy_arms` (1–6), `galaxy_twist`, `galaxy_speed` (negativo al revés), `galaxy_tilt` (0.05 de canto, 1 de frente) |
+| Cimática  | `sensitivity`, `fx_glow`, `fx_trail`, `particles_size`, `cymatics_mode` (0 figuras fijas según la nota, 1 una al azar en cada golpe, 2 cambio continuo), `cymatics_grains` (2000–18000), `cymatics_detail`, `cymatics_shake` |
+| Metaballs | `sensitivity`, `fx_glow`, `metaballs_count` (2–12), `metaballs_size`, `metaballs_speed` |
+| Aurora    | `sensitivity`, `fx_glow`, `aurora_speed`, `aurora_height`, `aurora_curtains` (1–5) |
+| Fractal   | `sensitivity`, `fx_glow`, `fractal_speed`, `fractal_zoom`, `fractal_detail` (24–200 iteraciones) |
+| Tinta     | `sensitivity`, `fx_glow`, `fx_trail`, `ink_flow`, `ink_swirl`, `ink_jets` (1–8) |
+| Seda      | `sensitivity`, `fx_glow`, `fx_trail`, `particles_size`, `silk_threads` (2000–18000), `silk_speed`, `silk_curl` (más, curvas más cerradas), `silk_burst` (estallido en el golpe; 0 lo apaga) |
+| Formas    | `sensitivity`, `fx_glow`, `fx_trail`, `particles_size`, `shapes_points` (2000–18000), `shapes_spin` (negativo al revés), `shapes_hold` (segundos mínimos por figura), `shapes_scatter` |
+| Parvada   | `sensitivity`, `fx_glow`, `fx_trail`, `particles_size`, `flock_birds` (200–5000), `flock_speed`, `flock_cohesion`, `flock_scare` (susto en el golpe; 0 lo apaga) |
+| Espectro  | `sensitivity`, `fx_glow`, `line_width` (en línea y relleno), `spectrum_shape` (0 barras, 1 puntos, 2 línea, 3 relleno), `spectrum_layout` (0 recta, 1 al centro, 2 círculo), `spectrum_bars` (8–160), `spectrum_height`, `spectrum_gap` (en barras y puntos), `spectrum_mirror`, `spectrum_peaks`, `spectrum_spin` (solo en círculo; negativo al revés) |
+| Ecualizador LED | `sensitivity`, `fx_glow`, `spectrum_bars` (8–160 columnas), `leds_rows` (8–40 segmentos), `spectrum_height`, `spectrum_gap`, `spectrum_peaks` |
+| Fuego     | `sensitivity`, `fx_glow`, `fx_trail`, `spectrum_bars` (8–160 llamas), `spectrum_height`, `flames_rise`, `flames_sway`, `flames_sparks` (0 las quita) |
+| Panal     | `sensitivity`, `fx_glow`, `spectrum_height`, `spectrum_gap`, `honeycomb_rings` (3–9), `honeycomb_tilt` (0 de lado, 1 desde arriba), `honeycomb_spin` (negativo al revés), `honeycomb_wave` (0 la quita) |
+| Espirógrafo | `sensitivity`, `fx_glow`, `fx_trail`, `line_width`, `spirograph_figure` (0 engranes, 1 péndulos), `spirograph_ratio`, `spirograph_petals` (3–24), `spirograph_offset` (0 deja un solo trazo), `spirograph_speed` (0 la deja quieta), `spirograph_change` (cambia de figura con el golpe) |
+| Rayos     | `sensitivity`, `fx_glow`, `fx_trail`, `line_width`, `bolts_origin` (0 arriba, 1 centro, 2 lados), `bolts_branches` (0–16), `bolts_jag`, `bolts_life` (segundos), `bolts_sparks` |
+| Tuberías  | `sensitivity`, `fx_glow`, `pipes_count` (1–8), `pipes_speed`, `pipes_size`, `pipes_joints` (0 codos, 1 esferas, 2 mixtas), `pipes_fill`, `pipes_spin` (negativo al revés) |
+| Stay True | `sensitivity`, `fx_glow`, `line_width` (en contorno y ondas), `staytrue_style` (0 logo, 1 barras, 2 contorno, 3 ondas, 4 partículas), `staytrue_size`, `staytrue_flap`, `staytrue_waves` (0 las apaga), `staytrue_speed` |
+| Imagen    | `sensitivity`, `fx_glow`, `fx_trail`, `particles_size`, `image` (PNG en base64), `image_points` (1000–18000), `image_size`, `image_scatter`, `image_effect` (0 onda, 1 explosión, 2 profundidad), `image_colors` (0 los de la imagen, 1 la paleta) |
+| Gelatina  | `sensitivity`, `fx_glow`, `line_width`, `mesh_style` (0 alambre, 1 sólida, 2 facetas), `mesh_detail` (5–20), `sphere_rings`, `sphere_speed`, `sphere_bulge`, `sphere_shuffle` |
+| Coraza    | Los de Gelatina y `sphere_tip`; el detalle topa en 16 |
+| Red       | `sensitivity`, `fx_glow`, `line_width`, `mesh_style`, `mesh_detail`, `particles_tilt`, `particles_tension`, `particles_shock` (0 lo apaga) |
+| Metamorfosis | `sensitivity`, `fx_glow`, `line_width`, `mesh_style`, `mesh_detail`, `shapes_spin`, `shapes_hold`, `shapes_scatter` |
 
 Las escenas guardadas con los motores `attractor`, `sphere` y `plenoptic` cargan como la variante que tenían.
+Las de `spikes` (Espigas) cargan como Corona en forma de espigas.
 
 Los presets guardados con el motor `hurricane` (Huracán, retirado) cargan como
 Ambiente.
 
 Al actualizar desde una versión anterior, la sección `[visual]` de `config.toml`
 se copia a cada uno de los presets de fábrica.
+
+### Escena Imagen
+
+«Elegir imagen…», en la pestaña de la escena, acepta PNG, JPG o WebP; también se
+puede soltar el archivo en la ventana. Si la escena activa no es una Imagen que se
+pueda editar, se crea una nueva con ella.
+
+La imagen se reduce a 128 px por lado, conserva la transparencia, pierde los
+metadatos (una foto no se lleva su ubicación) y se guarda dentro de la escena: al
+exportarla viaja en el mismo `.veeet.toml` y Rust'n'Roll la abre tal cual.
+Restablecer la escena no la borra.
 
 ### Modo aleatorio
 
@@ -348,8 +417,8 @@ en [`docs/menu-design.md`](docs/menu-design.md). Usa las fuentes
 - **Handle**: una píldora vertical discreta en el borde derecho, a media altura,
   abre el riel.
 - **Barra de escena** (arriba del riel):
-  - Un botón con el icono del preset activo abre un **submenú** con todos los
-    presets en rejilla, solo iconos; el tooltip de cada uno es una palabra.
+  - Un **selector** con el icono y el nombre de la escena activa despliega los
+    tipos de escena; cada tipo abre un submenú con sus escenas, icono y nombre.
   - **Deshacer**, la flecha del cajón y cerrar, a la derecha.
 - **Ajustes rápidos**: los cuatro que más se tocan (el principal del preset, glow,
   uno secundario del preset y exposición), apilados uno por fila.
@@ -360,10 +429,10 @@ en [`docs/menu-design.md`](docs/menu-design.md). Usa las fuentes
     pestaña abierta.
   - **Deshacer** revierte el último cambio (un arrastre completo de slider cuenta
     como uno; se recuerdan 50). No toca la posición ni el tamaño de la ventana.
-- Acento por preset: cian (Onda), ámbar (Anillo), verde (Alquimia), violeta
+- Acento por preset: cian (Cuerda), ámbar (Anillo), verde (Alquimia), violeta
   (Ambiente), lima (Scope), turquesa (Niagara), coral
-  (Windmill), oro (X Marca), rosa (Partículas), naranja (Corona),
-  lima Spikes (Espigas), azul (Esfera), violeta eléctrico (Gravedad), celeste
+  (Windmill), oro (X Marca), rosa (Membrana), naranja (Corona),
+  azul (Esfera), violeta eléctrico (Gravedad), celeste
   (Plenóptico) y esmeralda (Atractor).
 
 ## Algoritmo de Vizz #3
@@ -521,6 +590,8 @@ ni recursos de Microsoft.
   se reorganiza con la música. Un umbral que baja con los graves deja huecos y
   jirones. `ambience_morph` regula cuánto cambia (0 = solo el latido).
 - **Pulso en el beat**: el golpe también acerca la imagen (10 %) y sube el brillo.
+- **Tinta** (`ambience_ink`): doce remolinos arrastran el gas y lo enrollan como
+  tinta en agua. Mueven las coordenadas del gas y no la imagen, así sigue nítido.
 - `ambience_speed` (0.6) controla el flujo, `ambience_scale` (1.4) el tamaño de las
   nubes y `ambience_glow` (0.8) el glow propio.
 - `VEEET_PRESET=ambience` arranca directo en este preset.
@@ -556,82 +627,63 @@ renderizada en HD sobre el pipeline de wgpu.
   trazo es casi blanco, el borde va en el color oscuro del set.
 - `VEEET_PRESET=xmarks`.
 
-## Preset Partículas
+## Preset Membrana
 
-**Millones de puntos que se comportan como una malla** (como el Dot Grid de
-vizz.fm): una malla física fina de puntos — no líneas gordas — donde todos
-reaccionan juntos.
+Una **malla elástica** de puntos que flota frente a la cámara. Es una membrana
+que cumple la ecuación de onda: lo que la empuja viaja, se cruza y se apaga.
 
-- `particles_grid` fija los puntos del lado corto (24–128); el motor los adapta
-  al aspecto con un tope de ~16 mil puntos (el presupuesto de vértices del
-  motor; millones reales requerirían un shader de GPU).
-- Los **graves hinchan el centro** hacia afuera; la tensión
-  (`particles_tension`) regresa cada punto a su reposo y los muelles con las
-  vecinas propagan el movimiento por toda la malla.
-- En cada golpe nace una **onda de choque** en el centro que recorre la malla
-  encendiendo los puntos por los que pasa (`particles_shock`); su fuerza escala
-  con la intensidad del golpe (`beat_strength`).
-- Los **agudos la hacen vibrar** fino, con fase propia por punto. El color y el
-  brillo crecen con el desplazamiento del reposo. Con `particles_links` se
-  dibujan líneas tenues entre vecinos (solo con mallas chicas).
+- Cada **golpe** la empuja en un punto distinto y las olas salen de ahí
+  (`particles_shock`); su fuerza escala con la intensidad del golpe
+  (`beat_strength`). Las orillas se tragan las olas: no rebotan.
+- Los **graves** levantan el centro y las **notas** la hacen vibrar con seis dedos
+  que pasean por ella, uno por grupo de bandas.
+- El color sigue al relieve: valles azules, crestas rosas y ámbar. La luz viene de
+  arriba a la izquierda, así se lee la profundidad.
+- `particles_tilt` la inclina, `particles_tension` decide cuánto duran las olas y
+  `particles_grid` cuántos puntos tiene. Con `particles_links` en 0 quedan solo los
+  puntos y caben hasta ~19 mil; con enlaces, ~6 mil.
 - `VEEET_PRESET=particles`.
-
-## Preset Espigas
-
-- **Rayos finos desde el centro**, uno por banda del espectro (`spike_rays`,
-  8–128), suavizados con sus vecinos; largo y brillo crecen con la energía
-  (`spike_amplitude`), color verde-lima clásico de Spikes.
-- **Bass Spin**: el giro base (`spike_speed`) acelera con los graves; en el
-  golpe los rayos destellan y la estela contra-rota.
-- `VEEET_PRESET=spikes`.
 
 ## Preset Esfera
 
-- **Nube de puntos en esfera** con proyección en perspectiva, tejida con una
-  red de enlaces tenues entre vecinos (`sphere_density` sube o baja la
-  densidad de puntos; `particles_size` escala puntos y enlaces), girando en
-  dos ejes (`sphere_speed`).
-- La superficie se reparte en zonas orgánicas — Voronoi esférico con
-  `sphere_rings` semillas (6–20), corridas al azar y con ondas de borde que
-  se cruzan entre zonas — y cada zona representa una banda del espectro
-  barajada al azar (el botón «barajear zonas» del panel las rearma):
-  **el golpe de cada banda levanta su montaña allá donde esté**, con
-  transición continua hacia las vecinas.
-- Dos formas (`sphere_mode`): **burbuja** (toda la superficie sigue la
-  energía de forma pareja) y **pulso** (la montaña nace del tamaño del
-  parche y seis escalones suben hasta la meseta — se eleva por capas, sin
-  terminar en pico — y la red se estira alrededor, sin despegarse de la
-  esfera). El ancho de la meseta escala con `sphere_tip` (0.1–1.2, en
-  radios de zona) y la altura con `sphere_bulge` (0–2).
-- `VEEET_PRESET=sphere`.
+Burbuja y Pulso (grupo Esferas) son partículas libres (`render/wave/stage/orbs.rs`): cada una
+tiene posición y velocidad, y las fuerzas arman la esfera. `sphere_density` dice
+cuántas son (hasta 18 750) y `sphere_speed` cuánto gira.
+
+- La superficie se reparte en `sphere_rings` zonas (6–20), cada una con una banda
+  del espectro; «barajar zonas» las rearma. `sphere_bulge` es cuánto se levantan.
+- **Burbuja**: las partículas siguen corrientes sobre la superficie y se juntan en
+  hebras, como en Seda. El golpe revienta un punto: salpica y manda una ola.
+- **Pulso**: el golpe avienta las partículas desde el centro y luego la esfera las
+  jala. Cada zona lanza un chorro con su banda; `sphere_tip` es el ancho de la
+  punta. Los golpes seguidos no se suman, así no se sale de la pantalla.
+- `VEEET_PRESET=sphere_bubble` o `sphere_pulse`.
+
+## Mallas
+
+Cuatro escenas de superficie (`render/wave/stage/mesh.rs`), hermanas de Burbuja,
+Pulso, Membrana y Formas. `mesh_style` elige el acabado: alambre (se ve a
+través), sólida (lo de enfrente tapa lo de atrás) o facetas con luz.
+
+- **Gelatina** (`mesh_bubble`): una esfera de triángulos. Cada zona se hincha con
+  su banda; el golpe jala un punto y la ola recorre la malla.
+- **Coraza** (`mesh_pulse`): paneles sueltos alrededor de un corazón. El golpe los
+  avienta girando y vuelven a su lugar.
+- **Red** (`mesh_sheet`): una red tensa que se estira en 3D. El golpe estalla y
+  abre las líneas; seis pesos, uno por grupo de notas, las jalan.
+- **Metamorfosis** (`mesh_shapes`): una sola malla que en el golpe se vuelve esfera,
+  dona, cubo, nudo, diamante, disco, cinta o estrella.
 
 ## Preset Gravedad
 
-- **Esfera en una sola pieza**: sin zonas ni bandas — toda la malla cuelga de un
-  solo color que **salta con el beat**: en cada golpe el tono avanza un ángulo
-  áureo por la paleta y lo alcanza con un fundido corto (~0.2 s). El jalón solo
-  añade brillo, nunca cambia el tono. El radio es `pull_radius` (0.15–0.6 del
-  lado menor de la ventana). La deformación no la manda el espectro: la mandan
-  los **picos**.
-- **En cada golpe nace un pico en el lado que da de frente** (arriba, abajo o
-  a los lados, nunca por detrás) con la fuerza del beat (`beat_strength`). El
-  pico queda anclado a la superficie y gira con ella. Los picos viven ~1 s
-  (ataque de 0.12 s, decaimiento exponencial) y se apilan hasta `pull_peaks`
-  (1–6, por defecto 6); al llenarse, el más viejo se apaga.
-- Cada pico actúa en tres frentes:
-  - **Punta radial**: cerca de él la superficie se estira hacia afuera como
-    espina. El exponente del lóbulo crece en curva exponencial con
-    `sphere_tip` (0.1 = aguja de ~8° de media anchura, 1.2 = montaña ancha) y la
-    altura la gradúa `sphere_bulge` («tirón», 0–2). El resorte va más seco para
-    que la punta afine rápido y no se redondee de jalea.
-  - **Jalón tangencial**: los puntos cercanos se deslizan hacia el pico con su
-    propio resorte — la red se arruga hacia él y al bajar el pico rebota. La
-    falda del jalón sigue a la punta en lugar de ensancharla. La fuerza es
-    `pull_slide` (0–1.5, por defecto 1.5).
-  - **Inclinación global**: el pico vivo más fuerte desplaza el centro de la
-    esfera hacia su lado; el resto se ve halado.
-- **Textura (`pull_texture`)**: `red` es la retícula de enlaces con puntos
-  diminutos; **líquida** rellena cada celda de la malla como una membrana
+- Cada golpe abre un **pozo** cerca de la orilla de la esfera. Las partículas de
+  ese lado se desprenden, lo orbitan y al apagarse (~1 s) caen de regreso.
+- `pull_peaks` (1–6) es cuántos pozos viven a la vez, `sphere_bulge` qué tan lejos
+  nacen, `pull_slide` su fuerza y `sphere_tip` cuánta superficie se desprende.
+  `pull_radius` (0.15–0.6) es el tamaño de la esfera.
+- Toda la esfera es de un solo color, que salta un ángulo áureo en cada golpe.
+- **Textura (`pull_texture`)**: `partículas` es lo de arriba; **líquida** conserva
+  la malla con resortes y rellena cada celda como una membrana
   mojada y reflectante — ya no luz pareja de plástico, sino un falso reflejo
   del entorno (hondo abajo, brillo arriba) con el horizonte que se mece lento,
   un especular amplio que barre la superficie, ribete tenue en el contorno y
@@ -654,7 +706,10 @@ port MIT wmp-legacy-visualizers; sin código de Microsoft).
   decaimiento.
 - Con color personalizado (`ColorMode::Custom`) las parejas de color del
   original se sustituyen por la paleta propia.
-- `VEEET_PRESET=plenoptic`.
+- **Espiral**, **Flor** y **Fuente** no son del original: usan su humo y sus
+  colores con otras figuras.
+- `VEEET_PRESET=plenoptic` (o `plen_lines`, `plen_bars`, `plen_spiral`,
+  `plen_flower`, `plen_fountain`).
 
 ## Preset Atractor
 
@@ -680,7 +735,10 @@ port MIT wmp-legacy-visualizers; sin código de Microsoft).
   estela hacia afuera (`corona_flare`); 0 lo apaga.
 - La corona gira despacio (`corona_speed`) y la estela queda flotando como un halo
   que respira con la música.
-- `VEEET_PRESET=corona`.
+- Con `corona_shape = 1` los rayos son **espigas**: líneas finas (`line_width`),
+  de verde-lima clásico, que giran más rápido con los graves (Bass Spin) y
+  destellan en el golpe mientras la estela contra-rota.
+- `VEEET_PRESET=corona` (`spikes` también lleva aquí).
 
 ## Preset Niagara
 
@@ -718,6 +776,8 @@ medida sobre la misma demo.
   en jirones y remolinos en vez de quedar lisos al separarse de la franja.
 - El resto se difunde (blur y ondulación) y casi no decae: forma una **nube** de
   manchas en una paleta de un solo tono (fondo oscuro → medio → casi blanco).
+- **Tinta** (`windmill_ink`): los remolinos de la escena Tinta mueven la nube antes
+  del feedback; la franja y las aspas quedan nítidas.
 - `VEEET_PRESET=windmill`.
 
 ## Fuente de audio
@@ -784,7 +844,7 @@ dentro del ejecutable. Rust'n'Roll usa los mismos.
 
 Variables de entorno útiles:
 
-- `VEEET_PRESET=ring|alchemy|ambience|scope|niagara|windmill|xmarks|particles|corona|spikes|sphere|gravity|plenoptic|attractor` arranca
+- `VEEET_PRESET=ring|alchemy|ambience|scope|niagara|windmill|xmarks|particles|corona|sphere|gravity|plenoptic|attractor|tunnel|terrain|fireworks|galaxy|cymatics|metaballs|aurora|fractal|ink|silk|shapes|flock|spectrum|spirograph|bolts|pipes|staytrue|image|leds|flames|honeycomb|plen_spiral|plen_flower|plen_fountain` arranca
   en ese preset. También acepta el `id` o el nombre de un preset propio o importado.
 - `VEEET_AUDIO_PROCESS=chrome.exe` captura el audio de Chrome (útil para probar
   archivos de audio).
@@ -802,6 +862,7 @@ src/
   visual.rs           ajustes de una escena y sus motores
   factory/            valores de fábrica de cada motor (TOML)
   preset.rs           presets por archivo: fábrica, propios e importados
+  picture.rs          la imagen que guarda una escena: abrir, reducir y leer
   shuffle.rs          modo aleatorio: intervalo, espera al golpe y fundido
   audio/
     capture.rs        hilo WASAPI y ring buffer
@@ -814,7 +875,16 @@ src/
     theme.rs          tokens: superficies, tinta, acentos por preset y fuentes
   render/
     wave.rs           pipeline wgpu, onda, Alquimia, Ambiente, feedback, bloom y Grid Tile
-    wave/fx.rs        Anillo, Scope, Niagara, Windmill, X Marca, Partículas y las demás escenas de feedback (geometría + feedback)
+    wave/fx.rs        Anillo, Scope, Niagara, Windmill, X Marca y las demás escenas de feedback (geometría + feedback)
+    wave/fx/plenoptic.rs  Plenóptico espiral, flor y fuente
+    wave/stage.rs     Túnel, Terreno, Fuegos artificiales y Cimática
+    wave/stage/galaxy.rs  Galaxia
+    wave/stage/orbs.rs  Burbuja, Pulso y Gravedad
+    wave/stage/swarm.rs  Membrana, Seda, Formas y Parvada
+    wave/stage/mesh.rs  Gelatina, Coraza, Red y Metamorfosis
+    wave/stage/       un archivo por motor: spectrum, leds, flames, honeycomb, spirograph, bolts, pipes, staytrue (con su logo en logo.rs) e image
+    fields.rs         gotas, fases y remolinos de los shaders de pantalla completa
+    fields.wgsl       Metaballs, Aurora, Fractal, Tinta y la tinta de Ambiente y Windmill
     palette.rs        tablas de color de Alquimia
     ambience.rs       audio suavizado y flujo de Ambiente
     ambience.wgsl     gas de Ambiente (fbm + domain warping)

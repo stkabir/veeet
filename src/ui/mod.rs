@@ -157,6 +157,8 @@ pub enum MenuAction {
     DeletePreset(String),
     /// Guardar el preset en un archivo para compartirlo.
     ExportPreset(String),
+    /// Elegir la foto o el logo de la escena Imagen.
+    PickImage,
     /// Elegir archivos de preset e instalarlos en la galería.
     ImportPresets,
     /// Abrir la carpeta de la galería en el Explorador.

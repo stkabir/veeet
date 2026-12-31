@@ -10,8 +10,8 @@ use eframe::egui::{
 
 use super::describe::describe;
 use super::theme::{
-    BRAND_BLUE, EDGE_HOVER, EDGE_REST, INK, INK_FAINT, INK_MUTED, INK_SOFT, ON_ACCENT, WELL, body,
-    display, hairline, mono, with_alpha,
+    BRAND_BLUE, BRAND_VIOLET, EDGE_HOVER, EDGE_REST, INK, INK_FAINT, INK_MUTED, INK_SOFT,
+    ON_ACCENT, WELL, body, display, hairline, mono, with_alpha,
 };
 use crate::config::VisualPreset;
 
@@ -47,6 +47,65 @@ pub fn fmt_times(v: f64) -> String {
 
 pub fn fmt_int(v: f64) -> String {
     format!("{}", v.round() as i64)
+}
+
+/// Lo que valía un ajuste antes de los cambios sin guardar.
+pub enum Was {
+    Text(String),
+    Color([u8; 3]),
+    /// Cambió, pero su valor anterior no se puede escribir (una imagen).
+    Other,
+}
+
+/// Etiqueta de un control y, si tiene cambios sin guardar, lo que valía.
+pub struct Title<'a> {
+    text: &'a str,
+    was: Option<Was>,
+}
+
+impl<'a> Title<'a> {
+    pub fn new(text: &'a str, was: Option<Was>) -> Self {
+        Self { text, was }
+    }
+}
+
+impl<'a> From<&'a str> for Title<'a> {
+    fn from(text: &'a str) -> Self {
+        Self { text, was: None }
+    }
+}
+
+/// Punto violeta de lo que cambió, a la derecha de `label`. Con el puntero
+/// sobre `row` dice además lo que valía, sin pasar de `right`.
+pub fn mark_changed(ui: &Ui, was: Option<&Was>, label: Rect, right: f32, row: Rect) {
+    let Some(was) = was else { return };
+    let dot = pos2(label.right() + 8.0, label.center().y);
+    ui.painter().circle_filled(dot, 3.0, BRAND_VIOLET);
+    if !ui.rect_contains_pointer(row) {
+        return;
+    }
+    let text = match was {
+        Was::Text(value) => format!("antes {value}"),
+        Was::Color(_) => "antes".to_owned(),
+        Was::Other => "cambió".to_owned(),
+    };
+    let left = dot.x + 8.0;
+    let mut job =
+        egui::text::LayoutJob::single_section(text, egui::TextFormat::simple(mono(9.5), INK_SOFT));
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - 6.0 - left).max(0.0));
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let size = galley.size();
+    ui.painter().galley(pos2(left, dot.y - size.y * 0.5), galley, INK_SOFT);
+    if let Was::Color([r, g, b]) = *was {
+        let chip = Rect::from_center_size(pos2(left + size.x + 14.0, dot.y), vec2(16.0, 12.0));
+        ui.painter().rect(
+            chip,
+            3.0,
+            Color32::from_rgb(r, g, b),
+            Stroke::new(1.0, hairline(EDGE_HOVER)),
+            StrokeKind::Outside,
+        );
+    }
 }
 
 const RAIL_HEIGHT: f32 = 4.0;
@@ -238,23 +297,31 @@ fn value_capsule(
 
 /// Fila de control: etiqueta + cápsula de valor arriba, descripción y riel
 /// debajo.
-pub fn slider_row(
+pub fn slider_row<'a>(
     ui: &mut Ui,
-    label: &str,
+    title: impl Into<Title<'a>>,
     desc: Option<&str>,
     value: &mut f32,
     range: RangeInclusive<f32>,
     accent: Color32,
     fmt: fn(f64) -> String,
 ) -> Response {
-    ui.horizontal(|ui| {
-        ui.label(field_label(label));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            value_capsule(ui, value, range.clone(), accent, fmt);
-        });
-    });
+    let title = title.into();
+    let (label, capsule) = ui
+        .horizontal(|ui| {
+            let label = ui.label(field_label(title.text)).rect;
+            let capsule = ui
+                .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    value_capsule(ui, value, range.clone(), accent, fmt).rect
+                })
+                .inner;
+            (label, capsule)
+        })
+        .inner;
     description(ui, desc);
     let response = rail(ui, value, range, accent, ui.available_width()).on_hover_text(RAIL_HINT);
+    let row = label.union(capsule).union(response.rect);
+    mark_changed(ui, title.was.as_ref(), label, capsule.left(), row);
     ui.add_space(8.0);
     response
 }
@@ -264,9 +331,9 @@ const RAIL_HINT: &str =
     "Arrastra para ajustar · Shift: ajuste fino sin imanes · Doble clic: valor de fábrica";
 
 /// Slider entero sobre el mismo riel.
-pub fn slider_u32_row(
+pub fn slider_u32_row<'a>(
     ui: &mut Ui,
-    label: &str,
+    title: impl Into<Title<'a>>,
     desc: Option<&str>,
     value: &mut u32,
     range: RangeInclusive<u32>,
@@ -274,56 +341,68 @@ pub fn slider_u32_row(
 ) -> Response {
     let (lo, hi) = (*range.start() as f32, *range.end() as f32);
     let mut tmp = *value as f32;
-    let response = slider_row(ui, label, desc, &mut tmp, lo..=hi, accent, fmt_int);
+    let response = slider_row(ui, title, desc, &mut tmp, lo..=hi, accent, fmt_int);
     *value = tmp.round().clamp(lo, hi) as u32;
     response
 }
 
-/// [`slider_row`] con la descripción común de `label`.
-pub fn slider_fmt(
+/// [`slider_row`] con la descripción común de su etiqueta.
+pub fn slider_fmt<'a>(
     ui: &mut Ui,
-    label: &str,
+    title: impl Into<Title<'a>>,
     value: &mut f32,
     range: RangeInclusive<f32>,
     accent: Color32,
     fmt: fn(f64) -> String,
 ) -> Response {
-    slider_row(ui, label, describe(label), value, range, accent, fmt)
+    let title = title.into();
+    let desc = describe(title.text);
+    slider_row(ui, title, desc, value, range, accent, fmt)
 }
 
-pub fn slider(
+pub fn slider<'a>(
     ui: &mut Ui,
-    label: &str,
+    title: impl Into<Title<'a>>,
     value: &mut f32,
     range: RangeInclusive<f32>,
     accent: Color32,
 ) -> Response {
-    slider_fmt(ui, label, value, range, accent, fmt_2_dec)
+    slider_fmt(ui, title, value, range, accent, fmt_2_dec)
 }
 
-pub fn slider_u32(
+pub fn slider_u32<'a>(
     ui: &mut Ui,
-    label: &str,
+    title: impl Into<Title<'a>>,
     value: &mut u32,
     range: RangeInclusive<u32>,
     accent: Color32,
 ) -> Response {
-    slider_u32_row(ui, label, describe(label), value, range, accent)
+    let title = title.into();
+    let desc = describe(title.text);
+    slider_u32_row(ui, title, desc, value, range, accent)
 }
 
-/// Interruptor con la descripción común de `label`.
-pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str, accent: Color32) -> Response {
-    toggle_row(ui, on, label, describe(label), accent)
+/// Interruptor con la descripción común de su etiqueta.
+pub fn toggle<'a>(
+    ui: &mut Ui,
+    on: &mut bool,
+    title: impl Into<Title<'a>>,
+    accent: Color32,
+) -> Response {
+    let title = title.into();
+    let desc = describe(title.text);
+    toggle_row(ui, on, title, desc, accent)
 }
 
 /// Interruptor de fila completa: etiqueta a la izquierda, pista a la derecha.
-pub fn toggle_row(
+pub fn toggle_row<'a>(
     ui: &mut Ui,
     on: &mut bool,
-    label: &str,
+    title: impl Into<Title<'a>>,
     desc: Option<&str>,
     accent: Color32,
 ) -> Response {
+    let Title { text: label, was } = title.into();
     let width = ui.available_width();
     let (rect, mut response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
     if response.clicked() {
@@ -336,7 +415,7 @@ pub fn toggle_row(
     if response.hovered() {
         painter.rect_filled(rect.expand2(vec2(4.0, 0.0)), 6.0, hairline(6));
     }
-    painter.text(
+    let text = painter.text(
         rect.left_center(),
         Align2::LEFT_CENTER,
         label,
@@ -356,28 +435,38 @@ pub fn toggle_row(
     );
     let knob_x = egui::lerp((track.left() + 8.0)..=(track.right() - 8.0), t);
     painter.circle_filled(pos2(knob_x, track.center().y), 5.0, lerp_color(INK_MUTED, accent, t));
+    mark_changed(ui, was.as_ref(), text, track.left(), rect);
     description(ui, desc);
     response
 }
 
 /// Fila de opciones tipo radio: cápsulas en línea, la seleccionada lleva el
 /// acento. `value` es el índice de la opción marcada.
-pub fn choice_row(
+pub fn choice_row<'a>(
     ui: &mut Ui,
-    label: &str,
+    title: impl Into<Title<'a>>,
     desc: Option<&str>,
     value: &mut u32,
     options: &[&str],
     accent: Color32,
 ) {
-    ui.horizontal(|ui| {
-        ui.label(field_label(label));
-    });
-    ui.horizontal(|ui| {
+    let title = title.into();
+    let label = ui.horizontal(|ui| ui.label(field_label(title.text)).rect).inner;
+    let options_row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let gaps = options.len().saturating_sub(1) as f32;
-        let w = ((ui.available_width() - gaps * 6.0) / options.len().max(1) as f32).max(40.0);
+        // Partes iguales mientras quepan los textos; si no, cada una según el suyo.
+        let count = options.len().max(1) as f32;
+        let room = ui.available_width() - gaps * 6.0;
+        let equal = (room / count).max(40.0);
+        let texts: Vec<f32> = options
+            .iter()
+            .map(|opt| ui.painter().layout_no_wrap((*opt).to_owned(), body(10.5), INK).size().x)
+            .collect();
+        let fits = texts.iter().all(|text| text + 12.0 <= equal);
+        let spare = (room - texts.iter().sum::<f32>()) / count;
         for (i, opt) in options.iter().enumerate() {
+            let w = if fits { equal } else { (texts[i] + spare).max(24.0) };
             let selected = *value as usize == i;
             let (rect, mut resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
             if resp.clicked() {
@@ -397,6 +486,8 @@ pub fn choice_row(
             painter.text(rect.center(), Align2::CENTER_CENTER, *opt, body(10.5), ink);
         }
     });
+    let row = label.union(options_row.response.rect);
+    mark_changed(ui, title.was.as_ref(), label, ui.max_rect().right(), row);
     description(ui, desc);
     ui.add_space(8.0);
 }
@@ -418,58 +509,6 @@ pub fn group_label(ui: &mut Ui, text: &str) {
         INK_MUTED,
     );
     ui.add_space(2.0);
-}
-
-/// Casilla cuadrada de preset (40 × 40), solo icono. La seleccionada se
-/// tiñe del acento.
-pub fn preset_tile(ui: &mut Ui, preset: VisualPreset, selected: bool, accent: Color32) -> Response {
-    tile(ui, selected, accent, |painter, icon, color| {
-        draw_preset_icon(painter, icon, preset, color);
-    })
-}
-
-/// Casilla de la escena «Aleatorio»: un dado.
-pub fn shuffle_tile(ui: &mut Ui, selected: bool, accent: Color32) -> Response {
-    tile(ui, selected, accent, |painter, icon, color| {
-        paint_glyph(painter, icon.center(), Glyph::Dice, color);
-    })
-}
-
-fn tile(
-    ui: &mut Ui,
-    selected: bool,
-    accent: Color32,
-    icon_fn: impl FnOnce(&egui::Painter, Rect, Color32),
-) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
-    let painter = ui.painter_at(rect.expand(1.0));
-    let hovered = response.hovered();
-    let fill = if selected {
-        with_alpha(accent, 26)
-    } else if hovered {
-        hairline(8)
-    } else {
-        Color32::TRANSPARENT
-    };
-    painter.rect_filled(rect, 12.0, fill);
-    let stroke = if selected {
-        with_alpha(accent, 150)
-    } else if hovered {
-        hairline(EDGE_HOVER)
-    } else {
-        hairline(EDGE_REST)
-    };
-    painter.rect_stroke(rect, 12.0, Stroke::new(1.0, stroke), StrokeKind::Inside);
-    let color = if selected {
-        accent
-    } else if hovered {
-        INK
-    } else {
-        BRAND_BLUE
-    };
-    let icon = Rect::from_center_size(rect.center(), vec2(20.0, 20.0));
-    icon_fn(&painter, icon, color);
-    response
 }
 
 #[derive(Clone, Copy)]
@@ -503,7 +542,14 @@ pub enum Glyph {
 }
 
 /// Chip de la navegación del menú: la sección elegida, rellena del acento.
-pub fn nav_chip(ui: &mut Ui, label: &str, selected: bool, accent: Color32) -> Response {
+/// `changed` le pone el punto de los cambios sin guardar.
+pub fn nav_chip(
+    ui: &mut Ui,
+    label: &str,
+    selected: bool,
+    changed: bool,
+    accent: Color32,
+) -> Response {
     let galley = ui.painter().layout_no_wrap(label.to_owned(), display(11.5), INK);
     let (rect, response) =
         ui.allocate_exact_size(vec2(galley.size().x + 14.0, 26.0), Sense::click());
@@ -518,6 +564,9 @@ pub fn nav_chip(ui: &mut Ui, label: &str, selected: bool, accent: Color32) -> Re
     };
     painter.rect(rect, 13.0, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
     painter.galley_with_override_text_color(rect.center() - galley.size() * 0.5, galley, ink);
+    if changed {
+        painter.circle_filled(rect.right_top() + vec2(-5.0, 4.0), 3.0, BRAND_VIOLET);
+    }
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -957,20 +1006,6 @@ pub fn draw_preset_icon(painter: &egui::Painter, rect: Rect, preset: VisualPrese
                 );
             }
         }
-        VisualPreset::Spikes => {
-            // Rayos desde el centro, estilo Spikes.
-            let c = rect.center();
-            let r = rect.width().min(rect.height()) * 0.5;
-            for i in 0..12 {
-                let a = i as f32 * std::f32::consts::TAU / 12.0;
-                let long = i % 2 == 0;
-                let d = vec2(a.cos(), a.sin());
-                painter.line_segment(
-                    [c + d * (r * 0.25), c + d * (r * if long { 0.9 } else { 0.6 })],
-                    Stroke::new(if long { 1.5 } else { 1.0 }, with_alpha(color, 210)),
-                );
-            }
-        }
         VisualPreset::SphereBubble | VisualPreset::SpherePulse => {
             // Esfera: círculo con dos meridianos elípticos; en «pulso», el
             // núcleo lleno marca la montaña con meseta.
@@ -1118,6 +1153,493 @@ pub fn draw_preset_icon(painter: &egui::Painter, rect: Rect, preset: VisualPrese
                     })
                     .collect();
                 painter.add(egui::Shape::line(points, Stroke::new(1.3, color)));
+            }
+        }
+        VisualPreset::Tunnel => {
+            // Cuadros que se alejan hacia el fondo.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.5;
+            for (k, alpha) in [(0.95_f32, 255u8), (0.6, 190), (0.34, 130), (0.15, 90)] {
+                let at = c + vec2(r * 0.18, -r * 0.12) * (1.0 - k);
+                painter.circle_stroke(at, r * k, Stroke::new(1.2, with_alpha(color, alpha)));
+            }
+        }
+        VisualPreset::Terrain => {
+            // Sol sobre un piso en perspectiva.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.5;
+            painter.circle_filled(c - vec2(0.0, r * 0.35), r * 0.42, with_alpha(color, 150));
+            for (y, alpha) in [(0.12_f32, 160u8), (0.42, 210), (0.9, 255)] {
+                painter.line_segment(
+                    [c + vec2(-r, r * y), c + vec2(r, r * y)],
+                    Stroke::new(1.1, with_alpha(color, alpha)),
+                );
+            }
+            for x in [-0.9_f32, -0.3, 0.3, 0.9] {
+                painter.line_segment(
+                    [c + vec2(r * x * 0.3, r * 0.12), c + vec2(r * x, r * 0.9)],
+                    Stroke::new(1.0, with_alpha(color, 200)),
+                );
+            }
+        }
+        VisualPreset::Fireworks => {
+            // Estallido: chispas sueltas alrededor y la cola del cohete.
+            let c = rect.center() - vec2(0.0, rect.height() * 0.1);
+            let r = rect.width().min(rect.height()) * 0.4;
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::TAU / 8.0;
+                let d = vec2(a.cos(), a.sin());
+                painter.line_segment(
+                    [c + d * (r * 0.4), c + d * (r * 0.72)],
+                    Stroke::new(1.2, with_alpha(color, 200)),
+                );
+                painter.circle_filled(c + d * r, 1.1, color);
+            }
+            painter.line_segment(
+                [c + vec2(0.0, r * 1.1), pos2(c.x, rect.bottom())],
+                Stroke::new(1.0, with_alpha(color, 110)),
+            );
+        }
+        VisualPreset::Galaxy => {
+            // Dos brazos aplastados y el núcleo.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.52;
+            for arm in 0..2 {
+                let points: Vec<egui::Pos2> = (0..=20)
+                    .map(|i| {
+                        let t = i as f32 / 20.0;
+                        let a = arm as f32 * std::f32::consts::PI + t * 4.0;
+                        let d = r * (0.15 + 0.85 * t);
+                        c + vec2(a.cos() * d, a.sin() * d * 0.5)
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(points, Stroke::new(1.3, color)));
+            }
+            painter.circle_filled(c, r * 0.2, color);
+        }
+        VisualPreset::Cymatics => {
+            // Placa con sus líneas quietas.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.46;
+            painter.rect_stroke(
+                Rect::from_center_size(c, vec2(r, r) * 2.0),
+                2.0,
+                Stroke::new(1.0, with_alpha(color, 110)),
+                StrokeKind::Inside,
+            );
+            painter.circle_stroke(c, r * 0.42, Stroke::new(1.3, color));
+            for (x, y) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                painter.line_segment(
+                    [c + vec2(x, y) * (r * 0.32), c + vec2(x, y) * (r * 0.9)],
+                    Stroke::new(1.3, color),
+                );
+            }
+        }
+        VisualPreset::Metaballs => {
+            // Dos gotas unidas y una suelta.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.5;
+            let (a, b) = (c + vec2(-r * 0.38, r * 0.2), c + vec2(r * 0.32, r * 0.42));
+            painter.circle_filled(a, r * 0.46, color);
+            painter.circle_filled(b, r * 0.34, color);
+            painter.line_segment([a, b], Stroke::new(r * 0.45, color));
+            painter.circle_filled(c + vec2(r * 0.42, -r * 0.5), r * 0.24, with_alpha(color, 170));
+        }
+        VisualPreset::Aurora => {
+            // Rayos verticales colgados de una curva.
+            for i in 0..9 {
+                let t = i as f32 / 8.0;
+                let x = rect.left() + t * rect.width();
+                let foot = rect.bottom() - rect.height() * (0.22 + 0.14 * (t * 6.0).sin());
+                let top = foot - rect.height() * (0.42 + 0.2 * (t * 9.0 + 1.0).sin());
+                painter.line_segment(
+                    [pos2(x, top), pos2(x, foot)],
+                    Stroke::new(1.4, with_alpha(color, if i % 2 == 0 { 230 } else { 130 })),
+                );
+            }
+        }
+        VisualPreset::Fractal => {
+            // Triángulo de Sierpinski de un nivel.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.5;
+            let tri = |at: egui::Pos2, r: f32| {
+                vec![
+                    at + vec2(0.0, -r),
+                    at + vec2(r * 0.87, r * 0.5),
+                    at + vec2(-r * 0.87, r * 0.5),
+                ]
+            };
+            for corner in tri(c, r * 0.5) {
+                painter.add(egui::Shape::convex_polygon(
+                    tri(corner, r * 0.46),
+                    with_alpha(color, 210),
+                    Stroke::NONE,
+                ));
+            }
+        }
+        VisualPreset::Ink => {
+            // Gota con un remolino dentro.
+            let c = rect.center() + vec2(0.0, rect.height() * 0.1);
+            let r = rect.width().min(rect.height()) * 0.36;
+            let mut drop = vec![c + vec2(0.0, -r * 1.65)];
+            drop.extend((0..=20).map(|i| {
+                let a = -0.6 + i as f32 / 20.0 * (std::f32::consts::PI + 1.2);
+                c + vec2(a.cos(), a.sin()) * r
+            }));
+            painter.add(egui::Shape::closed_line(drop, Stroke::new(1.3, color)));
+            let swirl: Vec<egui::Pos2> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0;
+                    let a = t * 6.5;
+                    c + vec2(a.cos(), a.sin()) * (r * 0.62 * t)
+                })
+                .collect();
+            painter.add(egui::Shape::line(swirl, Stroke::new(1.1, with_alpha(color, 180))));
+        }
+        VisualPreset::Silk => {
+            // Hilos que ondulan casi en paralelo.
+            for k in 0..4 {
+                let k = k as f32;
+                let line: Vec<egui::Pos2> = (0..=20)
+                    .map(|i| {
+                        let t = i as f32 / 20.0;
+                        let wave = (t * 5.5 + k * 0.55).sin() * (0.10 + 0.05 * k);
+                        egui::pos2(
+                            rect.left() + t * rect.width(),
+                            rect.top() + rect.height() * (0.26 + 0.16 * k + wave),
+                        )
+                    })
+                    .collect();
+                let stroke = Stroke::new(1.2, with_alpha(color, 255 - 45 * k as u8));
+                painter.add(egui::Shape::line(line, stroke));
+            }
+        }
+        VisualPreset::Shapes => {
+            // Cubo de puntos.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.5;
+            let (a, b) = (vec2(-0.18, 0.16) * r, vec2(0.18, -0.16) * r);
+            for (shift, alpha) in [(b, 120), (a, 255)] {
+                for (x, y) in [
+                    (-1.0_f32, -1.0_f32),
+                    (0.0, -1.0),
+                    (1.0, -1.0),
+                    (1.0, 0.0),
+                    (1.0, 1.0),
+                    (0.0, 1.0),
+                    (-1.0, 1.0),
+                    (-1.0, 0.0),
+                ] {
+                    let at = c + shift + vec2(x, y) * (r * 0.62);
+                    painter.circle_filled(at, r * 0.11, with_alpha(color, alpha));
+                }
+            }
+        }
+        VisualPreset::MeshBubble => {
+            // Icosaedro de alambre visto de frente.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.48;
+            let ring = |r: f32, turn: f32, n: usize, k: usize| {
+                let a = (k % n) as f32 / n as f32 * std::f32::consts::TAU + turn;
+                c + vec2(a.sin(), -a.cos()) * r
+            };
+            for k in 0..6 {
+                let (a, b) = (ring(r, 0.0, 6, k), ring(r, 0.0, 6, k + 1));
+                painter.line_segment([a, b], Stroke::new(1.4, color));
+            }
+            let thin = Stroke::new(1.0, with_alpha(color, 160));
+            for k in 0..3 {
+                let inner = ring(r * 0.55, 0.0, 3, k);
+                painter.line_segment([inner, ring(r * 0.55, 0.0, 3, k + 1)], thin);
+                for j in [2 * k + 5, 2 * k, 2 * k + 1] {
+                    painter.line_segment([inner, ring(r, 0.0, 6, j)], thin);
+                }
+            }
+        }
+        VisualPreset::MeshPulse => {
+            // Paneles que se separan de un corazón.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.5;
+            painter.circle_filled(c, r * 0.24, color);
+            for k in 0..6 {
+                let a = k as f32 / 6.0 * std::f32::consts::TAU;
+                let (d, n) = (vec2(a.sin(), -a.cos()), vec2(a.cos(), a.sin()));
+                let far = if k % 2 == 0 { 0.52 } else { 0.42 };
+                let corners = vec![
+                    c + (d * far - n * 0.02) * r,
+                    c + (d * (far + 0.42) - n * 0.26) * r,
+                    c + (d * (far + 0.42) + n * 0.26) * r,
+                ];
+                let stroke =
+                    Stroke::new(1.1, with_alpha(color, if k % 2 == 0 { 255 } else { 150 }));
+                painter.add(egui::Shape::closed_line(corners, stroke));
+            }
+        }
+        VisualPreset::MeshSheet => {
+            // Red jalada hacia un punto.
+            let at = |u: f32, v: f32| {
+                let d = vec2(u, v) - vec2(0.12, 0.05);
+                let p = vec2(u, v) - d * (0.62 * (-d.length_sq() * 9.0).exp());
+                rect.center() + p * rect.size()
+            };
+            for k in 0..5 {
+                let side = k as f32 / 4.0 - 0.5;
+                let along = |i: i32| i as f32 / 12.0 - 0.5;
+                let stroke =
+                    Stroke::new(1.0, with_alpha(color, if k % 2 == 0 { 230 } else { 140 }));
+                let across = (0..=12).map(|i| at(along(i), side)).collect();
+                let down = (0..=12).map(|i| at(side, along(i))).collect();
+                painter.add(egui::Shape::line(across, stroke));
+                painter.add(egui::Shape::line(down, stroke));
+            }
+        }
+        VisualPreset::MeshShapes => {
+            // Un cubo que se vuelve esfera.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.5;
+            painter.circle_stroke(c, r * 0.95, Stroke::new(1.0, with_alpha(color, 120)));
+            let hex: Vec<egui::Pos2> = (0..6)
+                .map(|k| {
+                    let a = k as f32 / 6.0 * std::f32::consts::TAU;
+                    c + vec2(a.sin(), -a.cos()) * (r * 0.68)
+                })
+                .collect();
+            for k in [1, 3, 5] {
+                painter.line_segment([c, hex[k]], Stroke::new(1.2, color));
+            }
+            painter.add(egui::Shape::closed_line(hex, Stroke::new(1.4, color)));
+        }
+        VisualPreset::Flock => {
+            // Tres pájaros en vuelo.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.5;
+            for (x, y, s) in [(-0.35, 0.25, 0.55), (0.42, -0.05, 0.42), (-0.10, -0.55, 0.32)] {
+                let at = c + vec2(x, y) * r;
+                let wings = vec![
+                    at + vec2(-s, -s * 0.45) * r,
+                    at + vec2(-s * 0.45, -s * 0.5) * r,
+                    at,
+                    at + vec2(s * 0.45, -s * 0.5) * r,
+                    at + vec2(s, -s * 0.45) * r,
+                ];
+                painter.add(egui::Shape::line(wings, Stroke::new(1.3, color)));
+            }
+        }
+        VisualPreset::Spectrum => {
+            // Barras con su pico encima.
+            let w = rect.width() / 6.0;
+            for (i, high) in [0.45_f32, 0.80, 0.60, 0.95, 0.50, 0.30].into_iter().enumerate() {
+                let x = rect.left() + (i as f32 + 0.5) * w;
+                let top = rect.bottom() - rect.height() * high * 0.85;
+                painter.line_segment(
+                    [pos2(x, rect.bottom()), pos2(x, top)],
+                    Stroke::new(w * 0.58, with_alpha(color, 200)),
+                );
+                painter.line_segment(
+                    [pos2(x - w * 0.29, top - 2.0), pos2(x + w * 0.29, top - 2.0)],
+                    Stroke::new(1.0, color),
+                );
+            }
+        }
+        VisualPreset::Leds => {
+            // Columnas de segmentos; los de arriba, apagados.
+            let (w, h) = (rect.width() / 4.0, rect.height() / 6.0);
+            for (i, lit) in [3, 5, 4, 2].into_iter().enumerate() {
+                for row in 0..6 {
+                    let at = pos2(
+                        rect.left() + (i as f32 + 0.5) * w,
+                        rect.bottom() - (row as f32 + 0.5) * h,
+                    );
+                    let color = if row < lit { color } else { with_alpha(color, 50) };
+                    let led = Rect::from_center_size(at, vec2(w * 0.72, h * 0.6));
+                    painter.rect_filled(led, 0.5, color);
+                }
+            }
+        }
+        VisualPreset::Flames => {
+            // Llama con otra adentro.
+            let c = rect.center();
+            let (w, h) = (rect.width() * 0.36, rect.height() * 0.5);
+            for (size, alpha) in [(1.0_f32, 235), (0.5, 150)] {
+                let foot = c.y + h;
+                let line: Vec<egui::Pos2> = (0..=28)
+                    .map(|i| {
+                        let u = i as f32 / 28.0;
+                        // Sube por la izquierda y baja por la derecha.
+                        let t = 1.0 - (2.0 * u - 1.0).abs();
+                        let side = if u < 0.5 { -1.0 } else { 1.0 };
+                        let body = (1.0 - t).powf(0.7) * (0.35 + 1.05 * (t * 2.6).sin().max(0.0));
+                        let lean = 0.22 * t * (t * 5.0).sin();
+                        pos2(c.x + (side * body + lean) * w * size, foot - 2.0 * h * t * size)
+                    })
+                    .collect();
+                painter.add(egui::Shape::closed_line(
+                    line,
+                    Stroke::new(1.3, with_alpha(color, alpha)),
+                ));
+            }
+        }
+        VisualPreset::Honeycomb => {
+            // Tres celdas juntas, la de arriba encendida.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.27;
+            let side = r * 3.0_f32.sqrt() * 0.5;
+            for (i, at) in
+                [vec2(0.0, -r), vec2(-side, r * 0.5), vec2(side, r * 0.5)].into_iter().enumerate()
+            {
+                let cell: Vec<egui::Pos2> = (0..6)
+                    .map(|k| {
+                        let a = (k as f32 + 0.5) * std::f32::consts::TAU / 6.0;
+                        c + at + vec2(a.cos(), a.sin()) * r * 0.88
+                    })
+                    .collect();
+                let fill = with_alpha(color, if i == 0 { 150 } else { 30 });
+                painter.add(egui::Shape::convex_polygon(cell, fill, Stroke::new(1.2, color)));
+            }
+        }
+        VisualPreset::PlenSpiral => {
+            // Dos brazos enrollados.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.5;
+            for (arm, alpha) in [(0.0_f32, 235), (std::f32::consts::PI, 130)] {
+                let line: Vec<egui::Pos2> = (0..=48)
+                    .map(|i| {
+                        let u = i as f32 / 48.0;
+                        let (sin, cos) = (arm + u * std::f32::consts::TAU * 1.4).sin_cos();
+                        c + vec2(cos, sin) * r * u.powf(0.85)
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(line, Stroke::new(1.3, with_alpha(color, alpha))));
+            }
+        }
+        VisualPreset::PlenFlower => {
+            // Dos coronas de cinco pétalos.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.52;
+            for (size, shift, alpha) in [(1.0_f32, 0.0_f32, 235), (0.52, 0.5, 140)] {
+                let line: Vec<egui::Pos2> = (0..80)
+                    .map(|i| {
+                        let u = i as f32 / 80.0;
+                        let petal = 0.5 + 0.5 * ((u * 5.0 + shift) * std::f32::consts::TAU).cos();
+                        let (sin, cos) = ((u - 0.25) * std::f32::consts::TAU).sin_cos();
+                        c + vec2(cos, sin) * r * size * (0.35 + 0.65 * petal.powf(0.7))
+                    })
+                    .collect();
+                painter.add(egui::Shape::closed_line(
+                    line,
+                    Stroke::new(1.2, with_alpha(color, alpha)),
+                ));
+            }
+        }
+        VisualPreset::PlenFountain => {
+            // Chorros en arco a los dos lados.
+            let foot = pos2(rect.center().x, rect.bottom());
+            for (reach, high, alpha) in [(0.24_f32, 0.98_f32, 235), (0.48, 0.66, 150)] {
+                for side in [-1.0, 1.0] {
+                    let line: Vec<egui::Pos2> = (0..=16)
+                        .map(|i| {
+                            let u = i as f32 / 16.0;
+                            let up = rect.height() * high * 4.0 * u * (1.0 - u);
+                            foot + vec2(side * reach * rect.width() * u, -up)
+                        })
+                        .collect();
+                    painter
+                        .add(egui::Shape::line(line, Stroke::new(1.3, with_alpha(color, alpha))));
+                }
+            }
+        }
+        VisualPreset::Spirograph => {
+            // Flor de siete pétalos de un solo trazo.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.5;
+            let line: Vec<egui::Pos2> = (0..=140)
+                .map(|i| {
+                    let a = i as f32 / 140.0 * std::f32::consts::TAU * 3.0;
+                    let (s, t) = (a.sin_cos(), (a * 4.0 / 3.0).sin_cos());
+                    c + vec2(s.1 * 0.56 + t.1 * 0.44, s.0 * 0.56 - t.0 * 0.44) * r
+                })
+                .collect();
+            painter.add(egui::Shape::line(line, Stroke::new(1.0, color)));
+        }
+        VisualPreset::Bolts => {
+            // Relámpago con una rama.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.5;
+            let at = |x: f32, y: f32| c + vec2(x, y) * r;
+            let main = vec![
+                at(0.25, -1.0),
+                at(-0.18, -0.35),
+                at(0.14, -0.15),
+                at(-0.22, 0.42),
+                at(0.0, 0.50),
+                at(-0.28, 1.0),
+            ];
+            painter.add(egui::Shape::line(main, Stroke::new(1.8, color)));
+            painter.add(egui::Shape::line(
+                vec![at(0.14, -0.15), at(0.48, 0.18), at(0.44, 0.42), at(0.72, 0.68)],
+                Stroke::new(1.0, with_alpha(color, 160)),
+            ));
+        }
+        VisualPreset::Pipes => {
+            // Un tubo con dos codos y sus uniones.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.5;
+            let at = |x: f32, y: f32| c + vec2(x, y) * r;
+            let path = [
+                at(-0.95, 0.55),
+                at(-0.25, 0.55),
+                at(-0.25, -0.50),
+                at(0.50, -0.50),
+                at(0.50, 0.95),
+            ];
+            for pair in path.windows(2) {
+                painter.line_segment(
+                    [pair[0], pair[1]],
+                    Stroke::new(r * 0.30, with_alpha(color, 170)),
+                );
+            }
+            for joint in &path[1..4] {
+                painter.circle_filled(*joint, r * 0.25, color);
+            }
+        }
+        VisualPreset::StayTrue => {
+            // La cuña del logo.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.5;
+            for side in [-1.0_f32, 1.0] {
+                let wing = vec![
+                    c + vec2(0.0, -0.31) * r,
+                    c + vec2(side * 0.92, -0.67) * r,
+                    c + vec2(side * 0.92, 0.67) * r,
+                    c + vec2(0.0, 0.31) * r,
+                ];
+                let alpha = if side < 0.0 { 255 } else { 170 };
+                painter.add(egui::Shape::convex_polygon(
+                    wing,
+                    with_alpha(color, alpha),
+                    Stroke::NONE,
+                ));
+            }
+        }
+        VisualPreset::Image => {
+            // Marco con un paisaje hecho de puntos.
+            let c = rect.center();
+            let r = rect.width().min(rect.height()) * 0.5;
+            let frame = Rect::from_center_size(c, vec2(1.9, 1.5) * r);
+            painter.rect_stroke(
+                frame,
+                2.0,
+                Stroke::new(1.0, with_alpha(color, 130)),
+                StrokeKind::Inside,
+            );
+            painter.circle_filled(c + vec2(0.45, -0.32) * r, r * 0.15, color);
+            for i in 0..7 {
+                let x = i as f32 / 3.0 - 1.0;
+                let high = 2 + (2.0 - (x + 0.35).abs() * 3.0).max(0.0) as i32;
+                for j in 0..high {
+                    let at = c + vec2(x * 0.74, 0.55 - j as f32 * 0.24) * r;
+                    painter.circle_filled(at, r * 0.075, with_alpha(color, 220));
+                }
             }
         }
         VisualPreset::Alchemy => {
